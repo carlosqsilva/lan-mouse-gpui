@@ -1,8 +1,8 @@
 # Lan Mouse
 
-[![CI](https://github.com/feschber/lan-mouse/actions/workflows/rust.yml/badge.svg)](https://github.com/feschber/lan-mouse/actions/workflows/rust.yml) [![Cachix](https://github.com/feschber/lan-mouse/actions/workflows/cachix.yml/badge.svg)](https://github.com/feschber/lan-mouse/actions/workflows/cachix.yml) [![Release](https://github.com/feschber/lan-mouse/actions/workflows/release.yml/badge.svg)](https://github.com/feschber/lan-mouse/actions/workflows/release.yml)
+[![CI](https://github.com/carlosqsilva/lan-mouse-gpui/actions/workflows/rust.yml/badge.svg)](https://github.com/carlosqsilva/lan-mouse-gpui/actions/workflows/rust.yml) [![Release](https://github.com/carlosqsilva/lan-mouse-gpui/actions/workflows/release.yml/badge.svg)](https://github.com/carlosqsilva/lan-mouse-gpui/actions/workflows/release.yml)
 
-[![crates.io](https://img.shields.io/crates/v/lan-mouse.svg)](https://crates.io/crates/lan-mouse)  [![license](https://img.shields.io/crates/l/lan-mouse.svg)](https://github.com/feschber/lan-mouse/blob/main/Cargo.toml)
+This is a fork of [feschber/lan-mouse](https://github.com/feschber/lan-mouse) for MacOS on Apple silicon and KDE Plasma on Wayland.
 
 Lan Mouse is a *cross-platform* mouse and keyboard sharing software similar to universal-control on Apple devices.
 It allows for using multiple PCs via a single set of mouse and keyboard.
@@ -46,46 +46,25 @@ It can be used as a remote control for any device supported by Lan Mouse.
 
 ## Installation
 
-<details>
-    <summary>Arch Linux</summary>
-
-Lan Mouse can be installed from the [official repositories](https://archlinux.org/packages/extra/x86_64/lan-mouse/):
-
-```sh
-pacman -S lan-mouse
-```
-
-The prerelease version (following `main`) is available on the AUR:
-
-```sh
-paru -S lan-mouse-git
-```
-</details>
-
+All downloads are in the [releases section](https://github.com/carlosqsilva/lan-mouse-gpui/releases).
 
 <details>
-    <summary>Nix (OS)</summary>
+    <summary>Linux</summary>
 
-- nixpkgs: [search.nixos.org](https://search.nixos.org/packages?channel=unstable&show=lan-mouse&from=0&size=50&sort=relevance&type=packages&query=lan-mouse)
-- flake: [README.md](./nix/README.md)
-</details>
-
-<details>
-    <summary>Fedora</summary>
-You can install Lan Mouse from the [Terra Repository](https://terra.fyralabs.com).
-
-
-After enabling Terra:
+There is an AppImage and a plain binary, each for `amd64` and `arm64`. To run the AppImage:
 
 ```sh
-dnf install lan-mouse
+chmod +x lan-mouse-linux-amd64.AppImage
+./lan-mouse-linux-amd64.AppImage
 ```
+
+The plain binary needs `libxkbcommon`, which is already installed on systems with KDE Plasma.
 </details>
 
 <details>
     <summary>MacOS</summary>
 
-- Download the package for your Mac (Intel or ARM) from the releases page
+- Download `lan-mouse-macos-arm64.zip` from the releases page (Apple silicon only)
 - Unzip it
 - Remove the quarantine with `xattr -rd com.apple.quarantine "Lan Mouse.app"`.
   The app is not notarized by Apple, so macOS otherwise refuses to open it, saying that it could not be checked for malware.
@@ -99,12 +78,8 @@ dnf install lan-mouse
 <details>
     <summary>Manual Installation</summary>
 
-First make sure to [install the necessary dependencies](#installing-dependencies-for-development--compiling-from-source).
-
-Precompiled release binaries for MacOS and Linux are available in the [releases section](https://github.com/feschber/lan-mouse/releases).
-For the required libraries see [Installing Dependencies](#installing-dependencies-for-development--compiling-from-source).
-
-Alternatively, the `lan-mouse` binary can be compiled from source (see below).
+The `lan-mouse` binary can be downloaded from the releases page or compiled from source (see below).
+For compiling, first [install the necessary dependencies](#dependencies--compiling-from-source).
 
 ### Installing desktop file, app icon and firewall rules (optional)
 ```sh
@@ -125,7 +100,7 @@ sudo cp firewall/lan-mouse.xml /etc/firewalld/services
 ```
 
 Instead of downloading from the releases, the `lan-mouse` binary
-can be easily compiled via cargo or nix:
+can be easily compiled via cargo:
 
 ### Compiling and installing manually:
 ```sh
@@ -142,11 +117,6 @@ sudo cp target/release/lan-mouse /usr/local/bin/
 cargo install --path .
 ```
 
-### Compiling and installing via nix:
-```sh
-# you can find the executable in result/bin/lan-mouse
-nix-build
-```
 ### Conditional compilation
 Support for other platforms is omitted automatically based on the active
 rust toolchain.
@@ -218,20 +188,6 @@ sudo pacman -S base-devel fontconfig libxkbcommon
 
 ```sh
 sudo dnf install gcc gcc-c++ pkgconf fontconfig-devel libxkbcommon-devel
-```
-</details>
-<details>
-    <summary>Nix</summary>
-
-```sh
-nix-shell .
-```
-</details>
-<details>
-    <summary>Nix (flake)</summary>
-
-```sh
-nix develop
 ```
 </details>
 

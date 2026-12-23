@@ -90,14 +90,6 @@ libei_emulation = ["input-event/libei", "input-emulation/libei"]
 name = "Lan Mouse"
 icon = ["target/icon-macos.svg", "resources/de.feschber.LanMouse.svg"]
 identifier = "de.feschber.LanMouse"
-# mostly loaded at runtime, so not visible as dependencies of the executable
-deb_depends = [
-    "libegl1",
-    "libvulkan1",
-    "libwayland-client0",
-    "libwayland-egl1",
-    "libxkbcommon0",
-]
 resources = ["target/menubar-template.png"]
 
 [package.metadata.bundle.osx]

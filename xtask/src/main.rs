@@ -36,9 +36,6 @@ enum Task {
         /// Build in release mode.
         #[arg(long)]
         release: bool,
-        /// Target triple to build for.
-        #[arg(long)]
-        target: Option<String>,
     },
     /// Generate the macOS icon (.svg) and, next to it, the menu bar template
     /// image (menubar-template.png) from the app SVG.
@@ -55,14 +52,14 @@ enum Task {
 fn main() -> Result<()> {
     let root = workspace_root();
     match Cli::parse().command {
-        Task::BundleMacos { release, target } => {
+        Task::BundleMacos { release } => {
             // Fail before building anything.
             if !cfg!(target_os = "macos") {
                 bail!("bundle-macos only runs on macOS");
             }
             icon::make(&root.join(SVG), &root.join(MACOS_SVG))?;
-            cargo_bundle(&root, release, target.as_deref())?;
-            let exec_path = bundle_executable(&root, release, target.as_deref())?;
+            cargo_bundle(&root, release)?;
+            let exec_path = bundle_executable(&root, release)?;
             let app = app_bundle(&exec_path)?;
             check_libraries(&exec_path)?;
             move_menubar_image(app)?;
@@ -158,7 +155,7 @@ fn cargo() -> Command {
     Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
-fn cargo_bundle(root: &Path, release: bool, target: Option<&str>) -> Result<()> {
+fn cargo_bundle(root: &Path, release: bool) -> Result<()> {
     let mut cmd = cargo();
     // Only the .app: by default cargo-bundle also builds a .dmg, which would
     // contain the app before it is signed.
@@ -166,19 +163,13 @@ fn cargo_bundle(root: &Path, release: bool, target: Option<&str>) -> Result<()> 
     if release {
         cmd.arg("--release");
     }
-    if let Some(target) = target {
-        cmd.args(["--target", target]);
-    }
     run(&mut cmd)
         .context("cargo bundle failed (install it with `cargo install --locked cargo-bundle`)")
 }
 
 /// The main executable of the bundle `cargo bundle` creates.
-fn bundle_executable(root: &Path, release: bool, target: Option<&str>) -> Result<PathBuf> {
+fn bundle_executable(root: &Path, release: bool) -> Result<PathBuf> {
     let mut dir = target_dir(root)?;
-    if let Some(target) = target {
-        dir.push(target);
-    }
     dir.push(if release { "release" } else { "debug" });
     Ok(dir
         .join("bundle/osx")
