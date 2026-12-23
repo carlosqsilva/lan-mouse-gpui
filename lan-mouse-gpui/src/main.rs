@@ -1,112 +1,20 @@
-//! Prototype answering whether GPUI can replace the GTK frontend.
+//! GPUI frontend, meant to replace the GTK one.
 //!
-//! It is not connected to the daemon: the client list only lives in memory.
+//! Connects to a running daemon. Authorizing devices is not supported yet.
 
+mod client_row;
+mod daemon;
 #[cfg(target_os = "macos")]
 mod macos_status_item;
+mod main_view;
 
-use gpui_kit::component::{
-    ActiveTheme, Theme,
-    button::{Button, ButtonVariants},
-    input::{Input, InputState},
-    switch::Switch,
-};
 use gpui_kit::*;
+
+use daemon::Daemon;
+use main_view::MainView;
 
 /// Must match the desktop file name for KDE to find the icon on Wayland.
 const APP_ID: &str = "de.feschber.LanMouse";
-
-struct Client {
-    hostname: SharedString,
-    active: bool,
-}
-
-struct MainView {
-    hostname: Entity<InputState>,
-    clients: Vec<Client>,
-}
-
-impl MainView {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Theme::sync_system_appearance(Some(window), cx);
-        cx.observe_window_appearance(window, |_, window, cx| {
-            Theme::sync_system_appearance(Some(window), cx);
-        })
-        .detach();
-        Self {
-            hostname: cx.new(|cx| InputState::new(window, cx).placeholder("Hostname")),
-            clients: vec![Client {
-                hostname: "example-client".into(),
-                active: false,
-            }],
-        }
-    }
-
-    fn add_client(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let hostname = self.hostname.read(cx).value();
-        let hostname = hostname.trim();
-        if hostname.is_empty() {
-            return;
-        }
-        log::info!("added client {hostname}");
-        self.clients.push(Client {
-            hostname: hostname.to_owned().into(),
-            active: false,
-        });
-        self.hostname
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        cx.notify();
-    }
-}
-
-impl Render for MainView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().border;
-        let rows =
-            self.clients.iter().enumerate().map(|(i, client)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .p_3()
-                    .border_1()
-                    .border_color(border)
-                    .rounded_md()
-                    .child(client.hostname.clone())
-                    .child(Switch::new(("active", i)).checked(client.active).on_change(
-                        cx.listener(move |this, active: &bool, _, cx| {
-                            this.clients[i].active = *active;
-                            log::info!("{} active: {active}", this.clients[i].hostname);
-                            cx.notify();
-                        }),
-                    ))
-            });
-
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .gap_3()
-            .p_4()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.hostname)))
-                    .child(
-                        Button::new("add")
-                            .primary()
-                            .label("Add")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.add_client(window, cx);
-                            })),
-                    ),
-            )
-            .children(rows)
-    }
-}
 
 #[derive(Default)]
 enum MainWindow {
@@ -221,6 +129,7 @@ fn main() {
     app.on_reopen(show_main_window);
     app.run(|cx| {
         init(cx);
+        Daemon::init(cx);
         cx.on_window_closed(|cx, _| {
             log::info!("window closed");
             cx.set_global(MainWindow::Closed);

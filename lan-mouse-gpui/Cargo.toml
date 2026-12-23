@@ -1,12 +1,12 @@
 [package]
 name = "lan-mouse-gpui"
-description = "GPUI frontend prototype for lan-mouse"
+description = "GPUI frontend for lan-mouse"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
 
-# Standalone while this is a prototype: keeps GPUI out of the main lockfile.
+# Standalone until it replaces the GTK frontend: keeps GPUI out of the main lockfile.
 [workspace]
 
 [dependencies]
@@ -18,4 +18,9 @@ gpui-kit = { version = "1.1.0", default-features = false, features = [
 ] }
 env_logger = "0.11.3"
 futures = "0.3.28"
+lan-mouse-ipc = { path = "../lan-mouse-ipc", version = "0.4.0" }
 log = "0.4.20"
+
+[features]
+# lets tests control the window through the `GPUI_KIT_DRIVER` environment variable
+driver = ["gpui-kit/driver"]
