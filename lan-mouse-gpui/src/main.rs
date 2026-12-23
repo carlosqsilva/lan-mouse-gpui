@@ -1,7 +1,8 @@
 //! GPUI frontend, meant to replace the GTK one.
 //!
-//! Connects to a running daemon. Authorizing devices is not supported yet.
+//! Connects to a running daemon.
 
+mod access;
 mod client_row;
 mod daemon;
 #[cfg(target_os = "macos")]
@@ -10,7 +11,7 @@ mod main_view;
 
 use gpui_kit::*;
 
-use daemon::Daemon;
+use daemon::{Daemon, NewRequest};
 use main_view::MainView;
 
 /// Must match the desktop file name for KDE to find the icon on Wayland.
@@ -90,7 +91,8 @@ fn setup_status_item(cx: &mut App) {
     .detach();
 }
 
-/// Closes the window, then reopens it and quits through the menu bar item.
+/// Closes the window, reopens it through the menu bar item and for a new
+/// request, and quits through the menu bar item.
 #[cfg(target_os = "macos")]
 fn self_test(cx: &mut App) {
     use macos_status_item::{StatusItemEvent, is_visible, perform_menu_action};
@@ -113,6 +115,15 @@ fn self_test(cx: &mut App) {
         perform_menu_action(StatusItemEvent::Open);
         pause().await;
         log::info!("self-test: windows after menu Open: {}", windows());
+        cx.update(|cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+        });
+        pause().await;
+        cx.update(|cx| Daemon::global(cx).update(cx, |_, cx| cx.emit(NewRequest)));
+        pause().await;
+        log::info!("self-test: windows after a new request: {}", windows());
         perform_menu_action(StatusItemEvent::Quit);
         pause().await;
         log::error!("self-test: still running after menu Quit");
@@ -133,6 +144,13 @@ fn main() {
         cx.on_window_closed(|cx, _| {
             log::info!("window closed");
             cx.set_global(MainWindow::Closed);
+        })
+        .detach();
+        cx.subscribe(&Daemon::global(cx), |_, _: &NewRequest, cx| {
+            // an open window already shows the request, so don't take the focus
+            if matches!(cx.default_global(), MainWindow::Closed) {
+                show_main_window(cx);
+            }
         })
         .detach();
         #[cfg(target_os = "macos")]

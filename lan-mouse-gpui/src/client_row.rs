@@ -296,10 +296,13 @@ impl ClientStatus {
             Self::Off => "Off".into(),
             Self::Resolving => "Looking up the address…".into(),
             Self::NoAddress => "No address found for this hostname".into(),
-            Self::Failed(error) if cfg!(target_os = "macos") => format!(
-                "Can't reach this device: {error}. If other apps can, check Local Network \
+            // a device that answers is not blocked by macOS
+            Self::Failed(error) if cfg!(target_os = "macos") && !error.contains("refused") => {
+                format!(
+                    "Can't reach this device: {error}. If other apps can, check Local Network \
                  in System Settings → Privacy & Security."
-            ),
+                )
+            }
             Self::Failed(error) => format!("Can't reach this device: {error}"),
             Self::EmulationDisabled => {
                 "Connected, but the device doesn't accept input (emulation is disabled there)"

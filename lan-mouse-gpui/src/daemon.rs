@@ -2,7 +2,11 @@
 //!
 //! Lives independently of the window, which can be closed on macOS.
 
-use std::{collections::BTreeMap, thread, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    thread,
+    time::Duration,
+};
 
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::*;
@@ -12,6 +16,14 @@ use lan_mouse_ipc::{
 };
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+
+/// Any device in the network can ask, so limit how much it can fill the window.
+const MAX_REQUESTS: usize = 5;
+
+/// An unknown device asks to control this computer.
+pub struct NewRequest;
+
+impl EventEmitter<NewRequest> for Daemon {}
 
 enum Message {
     Connected(FrontendRequestWriter),
@@ -28,6 +40,14 @@ pub struct Daemon {
     /// `None` until reported by the daemon
     pub emulation: Option<Status>,
     pub error: Option<String>,
+    /// fingerprint of this computer
+    pub fingerprint: Option<String>,
+    /// names of the devices that may control this computer, by fingerprint
+    pub authorized: HashMap<String, String>,
+    /// fingerprints of unknown devices waiting for a decision
+    pub requests: Vec<String>,
+    /// requests not to be shown again until this app is restarted
+    ignored: HashSet<String>,
     /// clients requested by this window that the daemon has not created yet
     pending_creates: usize,
     /// client created on request of this window, to be opened for editing
@@ -84,6 +104,24 @@ impl Daemon {
         self.request(FrontendRequest::Create);
     }
 
+    pub fn ignore_request(&mut self, fingerprint: &str) {
+        self.requests.retain(|request| request != fingerprint);
+        self.ignored.insert(fingerprint.to_owned());
+    }
+
+    /// Returns whether the request is new.
+    fn add_request(&mut self, fingerprint: String) -> bool {
+        let new = !self.ignored.contains(&fingerprint)
+            && !self.authorized.contains_key(&fingerprint)
+            && !self.requests.contains(&fingerprint)
+            && self.requests.len() < MAX_REQUESTS;
+        if new {
+            log::info!("unknown device asks to connect: {fingerprint}");
+            self.requests.push(fingerprint);
+        }
+        new
+    }
+
     /// The client to open for editing, returned only once.
     pub fn take_created(&mut self) -> Option<ClientHandle> {
         self.created.take()
@@ -100,9 +138,19 @@ impl Daemon {
             }
             Message::Disconnected => {
                 log::warn!("lost the connection to the daemon");
-                *self = Self::default();
+                *self = Self {
+                    ignored: std::mem::take(&mut self.ignored),
+                    ..Self::default()
+                };
             }
-            Message::Event(event) => self.handle_event(*event),
+            Message::Event(event) => match *event {
+                FrontendEvent::ConnectionAttempt { fingerprint } => {
+                    if self.add_request(fingerprint) {
+                        cx.emit(NewRequest);
+                    }
+                }
+                event => self.handle_event(event),
+            },
         }
         cx.notify();
     }
@@ -132,10 +180,18 @@ impl Daemon {
             FrontendEvent::CaptureStatus(status) => self.capture = Some(status),
             FrontendEvent::EmulationStatus(status) => self.emulation = Some(status),
             FrontendEvent::Error(error) => self.error = Some(error),
+            FrontendEvent::PublicKeyFingerprint(fingerprint) => {
+                self.fingerprint = Some(fingerprint);
+            }
+            FrontendEvent::AuthorizedUpdated(authorized) => {
+                self.requests
+                    .retain(|request| !authorized.contains_key(request));
+                self.ignored
+                    .retain(|ignored| !authorized.contains_key(ignored));
+                self.authorized = authorized;
+            }
             // not shown by this frontend yet
             FrontendEvent::PortChanged(..)
-            | FrontendEvent::AuthorizedUpdated(_)
-            | FrontendEvent::PublicKeyFingerprint(_)
             | FrontendEvent::DeviceConnected { .. }
             | FrontendEvent::DeviceEntered { .. }
             | FrontendEvent::IncomingDisconnected(_)
@@ -180,7 +236,7 @@ fn run_connection(tx: mpsc::UnboundedSender<Message>) {
 #[cfg(test)]
 mod tests {
     // not a glob: `gpui_kit::test` would replace the standard `#[test]`
-    use super::{ClientHandle, Daemon, FrontendEvent};
+    use super::{ClientHandle, Daemon, FrontendEvent, MAX_REQUESTS};
 
     fn created(handle: ClientHandle) -> FrontendEvent {
         FrontendEvent::Created(handle, Default::default(), Default::default())
@@ -198,6 +254,36 @@ mod tests {
         assert_eq!(daemon.take_created(), Some(1));
         assert_eq!(daemon.take_created(), None);
         assert_eq!(daemon.clients.len(), 2);
+    }
+
+    #[test]
+    fn unknown_devices_are_requested_once() {
+        let mut daemon = Daemon::default();
+        assert!(daemon.add_request("a".into()));
+        assert!(!daemon.add_request("a".into()));
+
+        daemon.ignore_request("a");
+        assert!(daemon.requests.is_empty());
+        assert!(!daemon.add_request("a".into()));
+
+        assert!(daemon.add_request("b".into()));
+        let authorized = [("b".to_owned(), "laptop".to_owned())].into();
+        daemon.handle_event(FrontendEvent::AuthorizedUpdated(authorized));
+        assert!(daemon.requests.is_empty());
+        assert!(!daemon.add_request("b".into()));
+
+        // asks again after it was removed
+        daemon.handle_event(FrontendEvent::AuthorizedUpdated(Default::default()));
+        assert!(daemon.add_request("b".into()));
+    }
+
+    #[test]
+    fn requests_are_limited() {
+        let mut daemon = Daemon::default();
+        for i in 0..2 * MAX_REQUESTS {
+            daemon.add_request(i.to_string());
+        }
+        assert_eq!(daemon.requests.len(), MAX_REQUESTS);
     }
 
     #[test]
