@@ -46,6 +46,9 @@ pub(crate) enum ListenEvent {
     Rejected {
         fingerprint: String,
     },
+    Disconnected {
+        addr: SocketAddr,
+    },
 }
 
 pub(crate) struct LanMouseListener {
@@ -305,6 +308,8 @@ async fn read_loop(
         }
     }
     log::info!("dtls client disconnected {addr:?}");
+    // the channel is already closed when terminating
+    let _ = dtls_tx.send(ListenEvent::Disconnected { addr });
     let mut conns = conns.lock().await;
     let index = conns
         .iter()

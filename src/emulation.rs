@@ -201,6 +201,13 @@ impl ListenTask {
                                 self.event_tx.send(EmulationEvent::ConnectionAttempt { fingerprint }).expect("channel closed");
                             }
                     }
+                    Some(ListenEvent::Disconnected { addr }) => {
+                        // don't wait for the timeout below to release pressed keys
+                        if last_response.remove(&addr).is_some() {
+                            self.emulation_proxy.remove(addr);
+                            self.event_tx.send(EmulationEvent::Disconnected { addr }).expect("channel closed");
+                        }
+                    }
                     None => break
                 }}
                 event = self.emulation_proxy.event() => {
