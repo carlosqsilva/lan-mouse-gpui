@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+pub mod accessibility;
 mod capture;
 pub mod capture_test;
 pub mod client;

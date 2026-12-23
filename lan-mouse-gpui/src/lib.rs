@@ -6,10 +6,14 @@ mod access;
 mod client_row;
 mod daemon;
 #[cfg(target_os = "macos")]
+mod macos_accessibility;
+#[cfg(target_os = "macos")]
 // some functions are only used by the self-test
 #[cfg_attr(not(feature = "driver"), allow(dead_code))]
 mod macos_status_item;
 mod main_view;
+
+use std::io;
 
 use gpui_kit::*;
 
@@ -133,24 +137,60 @@ fn self_test(cx: &mut App) {
     .detach();
 }
 
+/// Controls the daemon process.
+pub trait Service: 'static {
+    /// Whether the daemon was started by this process.
+    fn is_owned(&self) -> bool;
+    /// Does nothing if any daemon is already running.
+    fn start(&mut self) -> io::Result<()>;
+    /// Does nothing if the daemon was not started by this process.
+    fn stop(&mut self) -> io::Result<()>;
+}
+
+/// Watches the Accessibility permission, there is no notification for it.
+#[cfg(target_os = "macos")]
+fn watch_accessibility(cx: &mut App) {
+    use std::time::Duration;
+
+    macos_accessibility::request();
+    let daemon = Daemon::global(cx);
+    let mut granted = macos_accessibility::is_granted();
+    daemon.update(cx, |daemon, _| daemon.accessibility = granted);
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            if granted == macos_accessibility::is_granted() {
+                continue;
+            }
+            granted = !granted;
+            log::info!("accessibility permission granted: {granted}");
+            cx.update(|cx| {
+                daemon.update(cx, |daemon, cx| daemon.set_accessibility(granted, cx));
+                if granted {
+                    macos_accessibility::request();
+                } else {
+                    // explain why sharing stopped
+                    show_main_window(cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
 /// Runs the frontend on the main thread until the user quits.
 ///
-/// `service_spawned` indicates that the caller just spawned the service, which
-/// might not be listening yet. `on_quit` is called before the process exits: on
-/// macOS this function does not return.
-pub fn run(service_spawned: bool, on_quit: impl FnOnce() + 'static) {
+/// Stops the service when quitting. Does not return on macOS.
+pub fn run(service: impl Service) {
     // The default quit mode keeps the app running without windows on macOS,
     // and quits with the last window on Linux.
     let app = application().with_assets(assets::Assets);
     app.on_reopen(show_main_window);
     app.run(move |cx| {
         init(cx);
-        Daemon::init(service_spawned, cx);
-        let mut on_quit = Some(on_quit);
-        cx.on_app_quit(move |_| {
-            if let Some(on_quit) = on_quit.take() {
-                on_quit();
-            }
+        Daemon::init(service, cx);
+        cx.on_app_quit(|cx| {
+            Daemon::global(cx).update(cx, |daemon, _| daemon.stop_service());
             async {}
         })
         .detach();
@@ -167,7 +207,10 @@ pub fn run(service_spawned: bool, on_quit: impl FnOnce() + 'static) {
         })
         .detach();
         #[cfg(target_os = "macos")]
-        setup_status_item(cx);
+        {
+            setup_status_item(cx);
+            watch_accessibility(cx);
+        }
         // e.g. for a login item that should only show up in the menu bar
         if cfg!(not(target_os = "macos")) || std::env::var_os("LAN_MOUSE_HIDDEN").is_none() {
             show_main_window(cx);

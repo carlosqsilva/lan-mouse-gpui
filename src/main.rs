@@ -75,13 +75,8 @@ fn run() -> Result<(), LanMouseError> {
             //  run a frontend
             #[cfg(any(feature = "gtk", feature = "gpui"))]
             {
-                // Only spawn a new daemon if one isn't already running
-                let service = if lan_mouse_ipc::is_service_running() {
-                    log::info!("daemon already running, connecting to existing instance");
-                    None
-                } else {
-                    Some(start_service()?)
-                };
+                let mut service = OwnedService::default();
+                service.start()?;
                 run_frontend(service)?;
             }
             #[cfg(not(any(feature = "gtk", feature = "gpui")))]
@@ -116,25 +111,57 @@ where
 }
 
 #[cfg(feature = "gpui")]
-fn run_frontend(service: Option<process::Child>) -> Result<(), LanMouseError> {
-    let service_spawned = service.is_some();
-    lan_mouse_gpui::run(service_spawned, move || {
-        if let Some(service) = service {
-            if let Err(e) = stop_service(service) {
-                log::error!("could not stop the service: {e}");
-            }
-        }
-    });
+fn run_frontend(service: OwnedService) -> Result<(), LanMouseError> {
+    lan_mouse_gpui::run(service);
     Ok(())
 }
 
 #[cfg(all(feature = "gtk", not(feature = "gpui")))]
-fn run_frontend(service: Option<process::Child>) -> Result<(), LanMouseError> {
-    let res = lan_mouse_gtk::run(config::local_commit(), service.is_some());
-    if let Some(service) = service {
-        stop_service(service)?;
-    }
+fn run_frontend(mut service: OwnedService) -> Result<(), LanMouseError> {
+    let res = lan_mouse_gtk::run(config::local_commit(), service.child.is_some());
+    service.stop()?;
     Ok(res?)
+}
+
+/// The service if it was started by this process, as opposed to e.g. systemd.
+#[cfg(any(feature = "gtk", feature = "gpui"))]
+#[derive(Default)]
+struct OwnedService {
+    child: Option<process::Child>,
+}
+
+#[cfg(any(feature = "gtk", feature = "gpui"))]
+impl OwnedService {
+    /// does nothing if any service is already running
+    fn start(&mut self) -> Result<(), io::Error> {
+        if lan_mouse_ipc::is_service_running() {
+            log::info!("daemon already running, connecting to existing instance");
+            return Ok(());
+        }
+        // reaps a service that exited by itself
+        self.stop()?;
+        self.child = Some(start_service()?);
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), io::Error> {
+        self.child.take().map_or(Ok(()), stop_service)
+    }
+}
+
+#[cfg(feature = "gpui")]
+impl lan_mouse_gpui::Service for OwnedService {
+    fn is_owned(&self) -> bool {
+        self.child.is_some()
+    }
+
+    fn start(&mut self) -> Result<(), io::Error> {
+        self.start()
+    }
+
+    fn stop(&mut self) -> Result<(), io::Error> {
+        self.stop()
+    }
 }
 
 /// gives the service a chance to terminate gracefully, e.g. to release pressed keys
@@ -173,6 +200,8 @@ fn start_service() -> Result<process::Child, io::Error> {
 }
 
 async fn run_service(config: Config) -> Result<(), ServiceError> {
+    #[cfg(target_os = "macos")]
+    lan_mouse::accessibility::exit_when_revoked();
     let release_bind = config.release_bind();
     let config_path = config.config_path().to_owned();
     let mut service = Service::new(config).await?;

@@ -15,6 +15,8 @@ use lan_mouse_ipc::{
     IpcError, Status,
 };
 
+use crate::Service;
+
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
 /// how long a daemon that was just spawned may take until it is reported as not running
@@ -36,9 +38,13 @@ enum Message {
 
 #[derive(Default)]
 pub struct Daemon {
+    service: Option<Box<dyn Service>>,
     writer: Option<FrontendRequestWriter>,
     /// the daemon was just spawned and is not expected to be connected yet
     pub starting: bool,
+    start_timeout: Option<Task<()>>,
+    /// the macOS permission to capture and emulate input
+    pub accessibility: bool,
     pub clients: BTreeMap<ClientHandle, (ClientConfig, ClientState)>,
     /// `None` until reported by the daemon
     pub capture: Option<Status>,
@@ -65,7 +71,7 @@ impl Global for GlobalDaemon {}
 
 impl Daemon {
     /// Connects in the background, and again whenever the connection is lost.
-    pub fn init(starting: bool, cx: &mut App) {
+    pub fn init(service: impl Service, cx: &mut App) {
         let (tx, mut rx) = mpsc::unbounded();
         thread::spawn(move || run_connection(tx));
         let daemon = cx.new(|cx| {
@@ -80,18 +86,15 @@ impl Daemon {
                 }
             })
             .detach();
-            cx.spawn(async move |this: WeakEntity<Self>, cx| {
-                cx.background_executor().timer(START_TIMEOUT).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.starting = false;
-                    cx.notify();
-                });
-            })
-            .detach();
-            Self {
-                starting,
+            let mut this = Self {
+                accessibility: true,
                 ..Self::default()
+            };
+            if service.is_owned() {
+                this.set_starting(cx);
             }
+            this.service = Some(Box::new(service));
+            this
         });
         cx.set_global(GlobalDaemon(daemon));
     }
@@ -102,6 +105,59 @@ impl Daemon {
 
     pub fn is_connected(&self) -> bool {
         self.writer.is_some()
+    }
+
+    fn set_starting(&mut self, cx: &mut Context<Self>) {
+        self.starting = true;
+        self.start_timeout = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(START_TIMEOUT).await;
+            let _ = this.update(cx, |this, cx| {
+                this.starting = false;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub fn start_service(&mut self, cx: &mut Context<Self>) {
+        let Some(service) = &mut self.service else {
+            return;
+        };
+        match service.start() {
+            Ok(()) => self.set_starting(cx),
+            Err(e) => log::error!("could not start the daemon: {e}"),
+        }
+    }
+
+    pub fn stop_service(&mut self) {
+        if let Some(Err(e)) = self.service.as_mut().map(|service| service.stop()) {
+            log::error!("could not stop the daemon: {e}");
+        }
+    }
+
+    /// Enables capture and emulation, e.g. after a permission was granted.
+    pub fn retry_input(&mut self, cx: &mut Context<Self>) {
+        let owned = self.service.as_ref().is_some_and(|s| s.is_owned());
+        // macOS may not tell a running process about new permissions
+        if cfg!(target_os = "macos") && (owned || !self.is_connected()) {
+            self.stop_service();
+            self.start_service(cx);
+        } else {
+            self.request(FrontendRequest::EnableCapture);
+            self.request(FrontendRequest::EnableEmulation);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_accessibility(&mut self, granted: bool, cx: &mut Context<Self>) {
+        self.accessibility = granted;
+        if granted {
+            self.retry_input(cx);
+        } else {
+            // the daemon also exits by itself
+            self.stop_service();
+        }
+        cx.notify();
     }
 
     pub fn request(&mut self, request: FrontendRequest) {
@@ -148,6 +204,7 @@ impl Daemon {
             Message::Connected(writer) => {
                 log::info!("connected to the daemon");
                 self.writer = Some(writer);
+                self.starting = false;
                 // A daemon started with `--wait-for-window` does nothing until it gets this.
                 self.request(FrontendRequest::WindowIdentifier(None));
                 self.request(FrontendRequest::Sync);
@@ -155,6 +212,10 @@ impl Daemon {
             Message::Disconnected => {
                 log::warn!("lost the connection to the daemon");
                 *self = Self {
+                    service: self.service.take(),
+                    starting: self.starting,
+                    start_timeout: self.start_timeout.take(),
+                    accessibility: self.accessibility,
                     ignored: std::mem::take(&mut self.ignored),
                     ..Self::default()
                 };
