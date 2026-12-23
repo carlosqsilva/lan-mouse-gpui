@@ -1,5 +1,6 @@
 use super::{
-    Capture, CaptureError, CaptureEvent, EdgePoint, Position, error::MacosCaptureCreationError,
+    Capture, CaptureError, CaptureEvent, EdgePoint, Exits, Position,
+    error::MacosCaptureCreationError,
 };
 use async_trait::async_trait;
 use bitflags::bitflags;
@@ -65,6 +66,8 @@ impl Bounds {
 struct InputCaptureState {
     /// active capture positions
     active_clients: Lazy<HashSet<Position>>,
+    /// parts of the sides where the cursor can leave
+    exits: Exits,
     /// the currently entered capture position, if any
     current_pos: Option<Position>,
     /// position where the cursor was captured
@@ -88,9 +91,10 @@ enum ProducerEvent {
 }
 
 impl InputCaptureState {
-    fn new() -> Result<Self, MacosCaptureCreationError> {
+    fn new(exits: Exits) -> Result<Self, MacosCaptureCreationError> {
         let mut res = Self {
             active_clients: Lazy::new(HashSet::new),
+            exits,
             current_pos: None,
             enter_position: None,
             bounds: Bounds::default(),
@@ -101,7 +105,8 @@ impl InputCaptureState {
         Ok(res)
     }
 
-    fn crossed(&mut self, event: &CGEvent) -> Option<Position> {
+    /// the crossed side and where it was crossed
+    fn crossed(&mut self, event: &CGEvent) -> Option<(Position, Option<f64>)> {
         let location = event.location();
         let relative_x = event.get_double_value_field(EventField::MOUSE_EVENT_DELTA_X);
         let relative_y = event.get_double_value_field(EventField::MOUSE_EVENT_DELTA_Y);
@@ -123,8 +128,11 @@ impl InputCaptureState {
                     && relative_y > 0.0
                     && (location.y + relative_y) >= self.bounds.ymax)
             {
-                log::debug!("Crossed barrier into position: {position:?}");
-                return Some(position);
+                let fraction = edge_fraction(&self.displays, position, (location.x, location.y));
+                if self.exits.is_exit(position, fraction) {
+                    log::debug!("Crossed barrier into position: {position:?} @ {fraction:?}");
+                    return Some((position, fraction));
+                }
             }
         }
         None
@@ -578,13 +586,11 @@ fn create_event_tap<'a>(
             }
         } else if matches!(event_type, CGEventType::MouseMoved) {
             // Did we cross a barrier?
-            if let Some(new_pos) = state.crossed(cg_ev) {
+            if let Some((new_pos, fraction)) = state.crossed(cg_ev) {
                 capture_position = Some(new_pos);
                 state
                     .start_capture(cg_ev, new_pos)
                     .unwrap_or_else(|e| log::warn!("{e}"));
-                let location = cg_ev.location();
-                let fraction = edge_fraction(&state.displays, new_pos, (location.x, location.y));
                 res_events.push(CaptureEvent::Begin { fraction });
                 notify_tx
                     .blocking_send(ProducerEvent::Grab(new_pos))
@@ -719,10 +725,10 @@ pub struct MacOSInputCapture {
 }
 
 impl MacOSInputCapture {
-    pub async fn new() -> Result<Self, MacosCaptureCreationError> {
+    pub async fn new(exits: Exits) -> Result<Self, MacosCaptureCreationError> {
         request_macos_capture_permissions()?;
 
-        let state = Arc::new(Mutex::new(InputCaptureState::new()?));
+        let state = Arc::new(Mutex::new(InputCaptureState::new(exits)?));
         let (event_tx, event_rx) = mpsc::channel(32);
         let (notify_tx, mut notify_rx) = mpsc::channel(32);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();

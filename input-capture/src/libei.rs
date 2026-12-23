@@ -45,7 +45,7 @@ use input_event::{
 use crate::{CaptureEvent, WindowIdentifier};
 
 use super::{
-    Capture as LanMouseInputCapture, Position,
+    Capture as LanMouseInputCapture, Exits, Position,
     error::{CaptureError, LibeiCaptureCreationError},
 };
 
@@ -269,6 +269,7 @@ impl LibeiInputCapture {
     /// `window_id` is a window identifier for user prompts
     pub async fn new(
         window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
+        exits: Exits,
     ) -> std::result::Result<Self, LibeiCaptureCreationError> {
         let input_capture = InputCapture::new().await?;
         let first_session = Some(create_session(&input_capture, window_identifier.clone()).await?);
@@ -287,6 +288,7 @@ impl LibeiInputCapture {
             event_tx,
             cancellation_token.clone(),
             window_identifier,
+            exits,
         );
         let capture_task = tokio::task::spawn_local(capture);
 
@@ -303,6 +305,7 @@ impl LibeiInputCapture {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn do_capture(
     input_capture: InputCapture,
     mut capture_event: Receiver<LibeiNotifyEvent>,
@@ -311,6 +314,7 @@ async fn do_capture(
     event_tx: Sender<(Position, CaptureEvent)>,
     cancellation_token: CancellationToken,
     window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
+    exits: Exits,
 ) -> Result<(), CaptureError> {
     let mut session = session.map(|s| s.0);
 
@@ -370,6 +374,7 @@ async fn do_capture(
                 &mut next_barrier_id,
                 &notify_release,
                 (cancel_session.clone(), cancel_update.clone()),
+                &exits,
             );
 
             let (capture_result, ()) = tokio::join!(capture_session, handle_session_update_request);
@@ -405,6 +410,7 @@ async fn do_capture(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn do_capture_session(
     input_capture: &InputCapture,
     session: &mut Session<InputCapture>,
@@ -413,6 +419,7 @@ async fn do_capture_session(
     next_barrier_id: &mut NonZeroU32,
     notify_release: &Release,
     cancel: (CancellationToken, CancellationToken),
+    exits: &Exits,
 ) -> Result<(), CaptureError> {
     let (cancel_session, cancel_update) = cancel;
     // current client
@@ -466,12 +473,23 @@ async fn do_capture_session(
                     log::debug!("activated: {activated:?}");
 
                     let pos = client_for_activation(&activated, &barriers, &pos_for_barrier_id)?;
-                    current_pos.replace(Some(pos));
-
-                    // client entered => send event
                     let fraction = activated
                         .cursor_position()
                         .and_then(|(x, y)| edge_fraction(&displays, pos, (x as f64, y as f64)));
+
+                    // Barriers always span an entire edge, so there may be no
+                    // client at this part of it. Give the cursor back.
+                    if !exits.is_exit(pos, fraction) {
+                        log::debug!("no client at {pos} {fraction:?}");
+                        current_pos.replace(None);
+                        let target = fraction
+                            .and_then(|fraction| edge_point(&displays, EdgePoint { pos, fraction }));
+                        release_capture(input_capture, session, activated, pos, target).await?;
+                        continue;
+                    }
+
+                    // client entered => send event
+                    current_pos.replace(Some(pos));
                     // discard the target of a request that came too late
                     notify_release.take_target();
                     event_tx.send((pos, CaptureEvent::Begin { fraction })).await.expect("no channel");

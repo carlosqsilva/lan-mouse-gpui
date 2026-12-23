@@ -54,6 +54,86 @@ pub struct EdgePoint {
     pub fraction: f64,
 }
 
+/// Part of a side, from 0 (top / left end) to 1 (bottom / right end).
+/// Never empty, `start` is always less than `end`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "(f64, f64)", into = "(f64, f64)")]
+pub struct EdgeRange {
+    start: f64,
+    end: f64,
+}
+
+// both ends are finite
+impl Eq for EdgeRange {}
+
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+#[error("invalid range {0} to {1}, expected 0 <= start < end <= 1")]
+pub struct InvalidEdgeRange(f64, f64);
+
+impl EdgeRange {
+    /// the entire side
+    pub const FULL: Self = Self { start: 0., end: 1. };
+
+    pub fn new(start: f64, end: f64) -> Result<Self, InvalidEdgeRange> {
+        // also rejects NaN
+        if 0. <= start && start < end && end <= 1. {
+            Ok(Self { start, end })
+        } else {
+            Err(InvalidEdgeRange(start, end))
+        }
+    }
+
+    pub fn is_full(&self) -> bool {
+        *self == Self::FULL
+    }
+
+    /// Whether a point of the side is in this range. `end` belongs to the next
+    /// range, so that adjacent ranges have no point in common.
+    pub fn contains(&self, fraction: f64) -> bool {
+        self.start <= fraction && (fraction < self.end || self.end == 1. && fraction == 1.)
+    }
+
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.start < other.end && other.start < self.end
+    }
+
+    /// convert a point of the side to a point relative to this range
+    pub fn to_relative(&self, fraction: f64) -> f64 {
+        ((fraction - self.start) / (self.end - self.start)).clamp(0., 1.)
+    }
+
+    /// convert a point relative to this range to a point of the side
+    pub fn to_side(&self, relative: f64) -> f64 {
+        (self.start + relative * (self.end - self.start)).clamp(self.start, self.end)
+    }
+}
+
+impl Default for EdgeRange {
+    fn default() -> Self {
+        Self::FULL
+    }
+}
+
+impl fmt::Display for EdgeRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} to {}", self.start, self.end)
+    }
+}
+
+impl TryFrom<(f64, f64)> for EdgeRange {
+    type Error = InvalidEdgeRange;
+
+    fn try_from((start, end): (f64, f64)) -> Result<Self, Self::Error> {
+        Self::new(start, end)
+    }
+}
+
+impl From<EdgeRange> for (f64, f64) {
+    fn from(range: EdgeRange) -> Self {
+        (range.start, range.end)
+    }
+}
+
 /// Distance to the outermost pixel when placing the cursor. On that pixel,
 /// KWin's barrier would be triggered by the next movement in any direction.
 const INSET: f64 = 1.;
@@ -250,6 +330,46 @@ mod tests {
         assert_eq!(edge_fraction(&[FULL_HD], Left, (0., f64::NAN)), None);
         // removed displays are reported as empty for a moment
         assert_eq!(point(&[empty, FULL_HD], Left, 0.), Some((1., 0.)));
+    }
+
+    #[test]
+    fn invalid_ranges_are_rejected() {
+        for (start, end) in [
+            (0.5, 0.5),
+            (0.6, 0.5),
+            (-0.1, 0.5),
+            (0.5, 1.1),
+            (f64::NAN, 1.),
+            (0., f64::NAN),
+        ] {
+            assert!(EdgeRange::new(start, end).is_err(), "{start} {end}");
+        }
+        assert_eq!(EdgeRange::new(0., 1.), Ok(EdgeRange::FULL));
+    }
+
+    #[test]
+    fn adjacent_ranges_share_no_point() {
+        let first = EdgeRange::new(0., 0.5).unwrap();
+        let second = EdgeRange::new(0.5, 1.).unwrap();
+        assert!(!first.overlaps(&second) && !second.overlaps(&first));
+        assert!(first.contains(0.) && first.contains(0.4999) && !first.contains(0.5));
+        assert!(second.contains(0.5) && second.contains(1.));
+        assert!(first.overlaps(&first) && first.overlaps(&EdgeRange::FULL));
+    }
+
+    #[test]
+    fn a_range_maps_to_the_whole_other_side() {
+        let range = EdgeRange::new(0.25, 0.75).unwrap();
+        assert_eq!(range.to_relative(0.25), 0.);
+        assert_eq!(range.to_relative(0.5), 0.5);
+        assert_eq!(range.to_relative(1.), 1.);
+        assert_eq!(range.to_side(0.), 0.25);
+        assert_eq!(range.to_side(1.), 0.75);
+        for i in 0..=10 {
+            let fraction = i as f64 / 10.;
+            let back = range.to_relative(range.to_side(fraction));
+            assert!((back - fraction).abs() < 1e-9);
+        }
     }
 
     #[test]
