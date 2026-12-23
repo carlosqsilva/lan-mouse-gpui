@@ -1,0 +1,269 @@
+//! Display geometry and positions along the edges of the display area.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// side of the display area
+#[derive(Debug, Clone, Copy, Eq, Hash, PartialEq)]
+pub enum Position {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Position {
+    pub fn opposite(&self) -> Self {
+        match self {
+            Position::Left => Self::Right,
+            Position::Right => Self::Left,
+            Position::Top => Self::Bottom,
+            Position::Bottom => Self::Top,
+        }
+    }
+}
+
+impl fmt::Display for Position {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let pos = match self {
+            Position::Left => "left",
+            Position::Right => "right",
+            Position::Top => "top",
+            Position::Bottom => "bottom",
+        };
+        write!(f, "{pos}")
+    }
+}
+
+/// area covered by a display, in logical pixels
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Display {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A point on one side of the display area.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EdgePoint {
+    pub pos: Position,
+    /// 0 is the top / left end of the side, 1 the bottom / right end.
+    /// Independent of the resolution, so it can be sent to other devices.
+    pub fraction: f64,
+}
+
+/// Distance to the outermost pixel when placing the cursor. On that pixel,
+/// KWin's barrier would be triggered by the next movement in any direction.
+const INSET: f64 = 1.;
+
+/// extent of a display, seen from one side
+#[derive(Clone, Copy)]
+struct Extent {
+    /// coordinates along the side, `end` is exclusive
+    start: f64,
+    end: f64,
+    /// coordinates perpendicular to the side, `far` is exclusive
+    near: f64,
+    far: f64,
+}
+
+impl Extent {
+    fn new(display: &Display, pos: Position) -> Self {
+        let (x, y) = (display.x as f64, display.y as f64);
+        let (w, h) = (display.width as f64, display.height as f64);
+        let (start, end, near, far) = match pos {
+            Position::Left | Position::Right => (y, y + h, x, x + w),
+            Position::Top | Position::Bottom => (x, x + w, y, y + h),
+        };
+        Self {
+            start,
+            end,
+            near,
+            far,
+        }
+    }
+
+    /// how far this display reaches towards the given side
+    fn reach(&self, pos: Position) -> f64 {
+        match pos {
+            Position::Left | Position::Top => -self.near,
+            Position::Right | Position::Bottom => self.far,
+        }
+    }
+
+    fn distance_along(&self, along: f64) -> f64 {
+        (self.start - along).max(along - self.end).max(0.)
+    }
+}
+
+/// The displays that make up a side, i.e. those touching the outermost
+/// coordinate. Never contains empty displays.
+fn side(displays: &[Display], pos: Position) -> Vec<Extent> {
+    let mut extents: Vec<_> = displays
+        .iter()
+        .filter(|d| d.width > 0 && d.height > 0)
+        .map(|d| Extent::new(d, pos))
+        .collect();
+    let outermost = extents
+        .iter()
+        .map(|e| e.reach(pos))
+        .fold(f64::NEG_INFINITY, f64::max);
+    extents.retain(|e| e.reach(pos) == outermost);
+    extents
+}
+
+/// start and end of a side, `None` if it has no displays
+fn range(side: &[Extent]) -> Option<(f64, f64)> {
+    side.iter()
+        .map(|e| (e.start, e.end))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
+/// Where along the given side a point is, see [`EdgePoint::fraction`].
+/// Points beyond the ends of the side are moved to the closest end.
+///
+/// `None` if there are no displays or the point is not finite.
+pub fn edge_fraction(displays: &[Display], pos: Position, point: (f64, f64)) -> Option<f64> {
+    let (start, end) = range(&side(displays, pos))?;
+    let along = match pos {
+        Position::Left | Position::Right => point.1,
+        Position::Top | Position::Bottom => point.0,
+    };
+    along
+        .is_finite()
+        .then(|| ((along - start) / (end - start)).clamp(0., 1.))
+}
+
+/// Coordinates to place the cursor at, slightly inside of the display area.
+/// Points in a gap between displays are moved to the closest display.
+///
+/// `None` if there are no displays or the fraction is not finite.
+pub fn edge_point(displays: &[Display], point: EdgePoint) -> Option<(f64, f64)> {
+    let EdgePoint { pos, fraction } = point;
+    if !fraction.is_finite() {
+        return None;
+    }
+    let side = side(displays, pos);
+    let (start, end) = range(&side)?;
+    let along = start + fraction.clamp(0., 1.) * (end - start);
+    let display = side
+        .iter()
+        .min_by(|a, b| a.distance_along(along).total_cmp(&b.distance_along(along)))?;
+    let along = along.clamp(display.start, display.end - 1.);
+    let (near, last) = (display.near, display.far - 1.);
+    let across = match pos {
+        Position::Left | Position::Top => (near + INSET).min(last),
+        Position::Right | Position::Bottom => (last - INSET).max(near),
+    };
+    Some(match pos {
+        Position::Left | Position::Right => (across, along),
+        Position::Top | Position::Bottom => (along, across),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Position::*;
+
+    const fn display(x: i32, y: i32, width: u32, height: u32) -> Display {
+        Display {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    const FULL_HD: Display = display(0, 0, 1920, 1080);
+
+    fn point(displays: &[Display], pos: Position, fraction: f64) -> Option<(f64, f64)> {
+        edge_point(displays, EdgePoint { pos, fraction })
+    }
+
+    #[test]
+    fn points_are_just_inside_of_each_side() {
+        let d = [FULL_HD];
+        assert_eq!(point(&d, Left, 0.5), Some((1., 540.)));
+        assert_eq!(point(&d, Right, 0.5), Some((1918., 540.)));
+        assert_eq!(point(&d, Top, 0.5), Some((960., 1.)));
+        assert_eq!(point(&d, Bottom, 0.5), Some((960., 1078.)));
+        // the ends are still on the display
+        assert_eq!(point(&d, Left, 0.), Some((1., 0.)));
+        assert_eq!(point(&d, Left, 1.), Some((1., 1079.)));
+    }
+
+    #[test]
+    fn fraction_is_independent_of_the_resolution() {
+        let fraction = edge_fraction(&[FULL_HD], Right, (1919., 270.)).unwrap();
+        assert_eq!(fraction, 0.25);
+        let other = [display(0, 0, 2560, 1440)];
+        assert_eq!(point(&other, Left, fraction), Some((1., 360.)));
+    }
+
+    #[test]
+    fn points_outside_are_clamped() {
+        assert_eq!(edge_fraction(&[FULL_HD], Left, (-50., -20.)), Some(0.));
+        assert_eq!(edge_fraction(&[FULL_HD], Left, (-50., 2000.)), Some(1.));
+        assert_eq!(point(&[FULL_HD], Left, 7.), Some((1., 1079.)));
+    }
+
+    #[test]
+    fn only_the_outermost_displays_form_a_side() {
+        // small display to the left of a large one, with negative coordinates
+        let d = [display(-1280, 200, 1280, 720), display(0, 0, 2560, 1440)];
+        assert_eq!(point(&d, Left, 0.), Some((-1279., 200.)));
+        assert_eq!(edge_fraction(&d, Left, (-1280., 560.)), Some(0.5));
+        assert_eq!(point(&d, Right, 0.5), Some((2558., 720.)));
+        assert_eq!(point(&d, Top, 0.), Some((0., 1.)));
+    }
+
+    #[test]
+    fn a_side_can_span_displays() {
+        let d = [FULL_HD, display(1920, 0, 1920, 1080)];
+        assert_eq!(point(&d, Bottom, 0.75), Some((2880., 1078.)));
+        assert_eq!(edge_fraction(&d, Bottom, (2880., 1079.)), Some(0.75));
+    }
+
+    #[test]
+    fn gaps_are_skipped() {
+        // the left side has a gap from 100 to 300, filled by an inner display
+        let d = [
+            display(0, 0, 100, 100),
+            display(50, 100, 100, 200),
+            display(0, 300, 100, 100),
+        ];
+        assert_eq!(point(&d, Left, 0.3), Some((1., 99.)));
+        assert_eq!(point(&d, Left, 0.7), Some((1., 300.)));
+    }
+
+    #[test]
+    fn unusable_input_is_rejected() {
+        let empty = display(0, 0, 0, 0);
+        for d in [&[][..], &[empty][..]] {
+            assert_eq!(point(d, Left, 0.5), None);
+            assert_eq!(edge_fraction(d, Left, (0., 0.)), None);
+        }
+        assert_eq!(point(&[FULL_HD], Left, f64::NAN), None);
+        assert_eq!(edge_fraction(&[FULL_HD], Left, (0., f64::NAN)), None);
+        // removed displays are reported as empty for a moment
+        assert_eq!(point(&[empty, FULL_HD], Left, 0.), Some((1., 0.)));
+    }
+
+    #[test]
+    fn crossing_back_returns_to_the_same_place() {
+        let d = [display(-1280, 200, 1280, 720), display(0, 0, 2560, 1440)];
+        for pos in [Left, Right, Top, Bottom] {
+            for i in 0..=20 {
+                let fraction = i as f64 / 20.;
+                let there = point(&d, pos, fraction).unwrap();
+                let fraction = edge_fraction(&d, pos, there).unwrap();
+                let back = point(&d, pos, fraction).unwrap();
+                let distance = (there.0 - back.0).hypot(there.1 - back.1);
+                assert!(distance < 1e-6, "{pos} {there:?} {back:?}");
+            }
+        }
+    }
+}
