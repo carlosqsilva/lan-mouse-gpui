@@ -39,6 +39,8 @@ pub(crate) enum LanMouseConnectionError {
     NoAddress,
     #[error("emulation is disabled on the target device")]
     TargetEmulationDisabled,
+    #[error("it refused the connection, allow this computer in Lan Mouse there")]
+    Refused,
     #[error("connection timed out")]
     Timeout,
 }
@@ -91,6 +93,10 @@ async fn connect(
         _ = timeout => Err((addr, LanMouseConnectionError::Timeout)),
         result = DTLSConn::new(conn, config, true, None) => match result {
             Ok(dtls_conn) => Ok((Arc::new(dtls_conn), addr)),
+            // sent if our certificate is not authorized
+            Err(webrtc_dtls::Error::ErrAlertFatalOrClose) => {
+                Err((addr, LanMouseConnectionError::Refused))
+            }
             Err(e) => Err((addr, e.into())),
         }
     }
