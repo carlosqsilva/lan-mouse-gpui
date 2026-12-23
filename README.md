@@ -203,6 +203,9 @@ Without a system tray, closing the window quits.
 To connect a device you want to control, simply click the `Add` button and enter the hostname
 of the device.
 
+The cursor enters the other device at the same relative height (or width) where it left this one, if both run
+a version supporting this.
+
 When you first move the cursor to it, the *remote* device asks whether your *local* device may control it.
 Click `Allow` there if the fingerprint, of the form "aa:bb:cc:...", is the one shown on your *local* device
 under "Fingerprint of this computer". It can also be entered in advance with the `Add fingerprint` button.

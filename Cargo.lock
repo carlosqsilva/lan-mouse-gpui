@@ -4253,7 +4253,7 @@ dependencies = [
 
 [[package]]
 name = "input-capture"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ashpd 0.13.9",
  "async-trait",
@@ -4276,7 +4276,7 @@ dependencies = [
 
 [[package]]
 name = "input-emulation"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ashpd 0.13.9",
  "async-trait",
@@ -4296,7 +4296,7 @@ dependencies = [
 
 [[package]]
 name = "input-event"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "futures-core",
  "log",
@@ -4697,7 +4697,7 @@ dependencies = [
 
 [[package]]
 name = "lan-mouse-ipc"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "futures",
  "input-event",
@@ -4711,7 +4711,7 @@ dependencies = [
 
 [[package]]
 name = "lan-mouse-proto"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "input-event",
  "num_enum",

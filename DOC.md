@@ -63,6 +63,24 @@ Otherwise events are multiplied and either one of the instances crashes.
 To keep the implementation of input backends simple this needs to be handled
 on the server level.
 
+## Crossing the edge of the screen
+`Enter` only tells the side of the entered device. The place along that side is sent
+separately, as a fraction from 0 (top / left) to 1 (bottom / right), so it doesn't
+depend on the resolution of either device.
+
+| Message                     | Sent by           | When                                       |
+|-----------------------------|-------------------|--------------------------------------------|
+| `EnterAt(side, fraction)`   | controlling device| before each `Enter`                        |
+| `LeaveAt(fraction)`         | controlled device | before `Leave`                             |
+| `Display(index, count, ..)` | controlled device | after `Hello` and `Enter`, one per display |
+
+A side consists of the displays that touch the outermost coordinate in that direction.
+The conversion between coordinates and fractions is in `input-event/src/geometry.rs`.
+
+Unknown messages are skipped. If one of the devices runs a version without these
+messages, or doesn't know its display geometry, the cursor continues from where it was
+last on the entered device and returns to where it had left.
+
 ## Device State - Active and Inactive
 To solve this problem, each device can be in exactly two states:
 

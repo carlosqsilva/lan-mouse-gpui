@@ -1,13 +1,13 @@
 [package]
 name = "lan-mouse-ipc"
 description = "library for communication between lan-mouse service and frontends"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/feschber/lan-mouse"
 
 [dependencies]
-input-event = { path = "../input-event", version = "0.4.0", default-features = false }
+input-event = { path = "../input-event", version = "0.5.0", default-features = false }
 futures = "0.3.30"
 log = "0.4.22"
 serde = { version = "1.0", features = ["derive"] }
