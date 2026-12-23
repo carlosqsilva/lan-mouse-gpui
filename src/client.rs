@@ -8,7 +8,7 @@ use std::{
 use slab::Slab;
 use tokio::sync::Notify;
 
-use lan_mouse_ipc::{ClientConfig, ClientHandle, ClientState, Position};
+use lan_mouse_ipc::{ClientConfig, ClientHandle, ClientState, DisplayGeometry, Position};
 
 use crate::config::ConfigClient;
 
@@ -307,6 +307,10 @@ impl ClientManager {
 
     pub(crate) fn set_peer_commit(&self, handle: ClientHandle, commit: Option<[u8; 8]>) {
         self.update_connection(handle, |s| s.peer_commit = commit);
+    }
+
+    pub(crate) fn set_displays(&self, handle: ClientHandle, displays: Vec<DisplayGeometry>) {
+        self.update_connection(handle, |s| s.displays = displays);
     }
 
     pub(crate) fn set_connect_error(&self, handle: ClientHandle, error: Option<String>) {

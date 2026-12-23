@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use input_event::geometry::Display as DisplayGeometry;
 use serde::{Deserialize, Serialize};
 
 mod connect;
@@ -189,6 +190,9 @@ pub struct ClientState {
     pub peer_commit: Option<[u8; 8]>,
     /// why the last connection attempt failed, `None` once connected
     pub connect_error: Option<String>,
+    /// geometry of its displays, empty until it was connected once
+    /// or if the peer is on an older build
+    pub displays: Vec<DisplayGeometry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

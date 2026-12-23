@@ -1,6 +1,6 @@
 use crate::client::ClientManager;
 use crate::config::local_commit;
-use lan_mouse_ipc::{ClientHandle, DEFAULT_PORT};
+use lan_mouse_ipc::{ClientHandle, DEFAULT_PORT, DisplayGeometry};
 use lan_mouse_proto::{MAX_EVENT_SIZE, ProtoEvent};
 use local_channel::mpsc::{Receiver, Sender, channel};
 use std::{
@@ -309,6 +309,26 @@ async fn ping_pong(
     }
 }
 
+/// Collects the displays of a peer, which are sent one by one.
+#[derive(Default)]
+struct PeerDisplays(Vec<Option<DisplayGeometry>>);
+
+impl PeerDisplays {
+    /// returns all displays once they are complete
+    fn insert(
+        &mut self,
+        index: u8,
+        count: u8,
+        display: DisplayGeometry,
+    ) -> Option<Vec<DisplayGeometry>> {
+        if self.0.len() != count as usize {
+            self.0 = vec![None; count as usize];
+        }
+        *self.0.get_mut(index as usize)? = Some(display);
+        self.0.iter().copied().collect()
+    }
+}
+
 async fn receive_loop(
     client_manager: ClientManager,
     handle: ClientHandle,
@@ -319,6 +339,7 @@ async fn receive_loop(
     ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
 ) {
     let mut buf = [0u8; MAX_EVENT_SIZE];
+    let mut displays = PeerDisplays::default();
     while conn.recv(&mut buf).await.is_ok() {
         match buf.try_into() {
             Ok(event) => {
@@ -331,6 +352,15 @@ async fn receive_loop(
                     }
                     ProtoEvent::Hello { commit } => {
                         client_manager.set_peer_commit(handle, Some(commit));
+                    }
+                    ProtoEvent::Display {
+                        index,
+                        count,
+                        display,
+                    } => {
+                        if let Some(displays) = displays.insert(index, count, display) {
+                            client_manager.set_displays(handle, displays);
+                        }
                     }
                     event => tx.send((handle, event)).expect("channel closed"),
                 }
@@ -363,6 +393,36 @@ async fn disconnect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn display(x: i32) -> DisplayGeometry {
+        DisplayGeometry {
+            x,
+            y: 0,
+            width: 100,
+            height: 100,
+        }
+    }
+
+    #[test]
+    fn displays_are_reported_once_complete() {
+        let mut displays = PeerDisplays::default();
+        // out of order and duplicated
+        assert_eq!(displays.insert(1, 2, display(100)), None);
+        assert_eq!(displays.insert(1, 2, display(100)), None);
+        let both = Some(vec![display(0), display(100)]);
+        assert_eq!(displays.insert(0, 2, display(0)), both);
+        // sent again, one was moved
+        let moved = Some(vec![display(0), display(-100)]);
+        assert_eq!(displays.insert(1, 2, display(-100)), moved);
+    }
+
+    #[test]
+    fn a_changed_display_count_starts_over() {
+        let mut displays = PeerDisplays::default();
+        assert_eq!(displays.insert(0, 1, display(0)), Some(vec![display(0)]));
+        assert_eq!(displays.insert(1, 2, display(100)), None);
+        assert_eq!(displays.insert(0, 1, display(5)), Some(vec![display(5)]));
+    }
 
     #[test]
     fn retry_delay_grows_up_to_the_maximum() {

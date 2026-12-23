@@ -4,9 +4,9 @@ use futures::StreamExt;
 use input_emulation::{EmulationHandle, InputEmulation, InputEmulationError, WindowIdentifier};
 use input_event::{
     Event,
-    geometry::{self, EdgePoint},
+    geometry::{self, Display, EdgePoint},
 };
-use lan_mouse_proto::{Position, ProtoEvent};
+use lan_mouse_proto::{MAX_DISPLAYS, Position, ProtoEvent};
 use local_channel::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::{
@@ -87,12 +87,14 @@ impl Emulation {
         window_id: Arc<Mutex<Option<WindowIdentifier>>>,
         notify_startup: Option<CancellationToken>,
     ) -> Self {
-        let emulation_proxy = EmulationProxy::new(backend, window_id, notify_startup);
+        let (displays_tx, displays_rx) = channel();
+        let emulation_proxy = EmulationProxy::new(backend, window_id, notify_startup, displays_tx);
         let (request_tx, request_rx) = channel();
         let (event_tx, event_rx) = channel();
         let emulation_task = ListenTask {
             listener,
             emulation_proxy,
+            displays_rx,
             request_rx,
             event_tx,
         };
@@ -148,6 +150,8 @@ impl Emulation {
 struct ListenTask {
     listener: LanMouseListener,
     emulation_proxy: EmulationProxy,
+    /// replies to [`EmulationProxy::request_displays`]
+    displays_rx: Receiver<(SocketAddr, Vec<Display>)>,
     request_rx: Receiver<EmulationRequest>,
     event_tx: Sender<EmulationEvent>,
 }
@@ -170,6 +174,8 @@ impl ListenTask {
                                     self.event_tx.send(EmulationEvent::ReleaseNotify(None)).expect("channel closed");
                                     self.listener.reply(addr, ProtoEvent::Ack(0)).await;
                                     self.event_tx.send(EmulationEvent::Entered{addr, pos: to_ipc_pos(pos), fingerprint}).expect("channel closed");
+                                    // repeated here in case a packet was lost or the displays changed
+                                    self.emulation_proxy.request_displays(addr);
                                 }
                             }
                             // followed by `Enter`
@@ -200,6 +206,7 @@ impl ListenTask {
                             // the peer is in fact happily talking to us.
                             ProtoEvent::Hello { commit } => {
                                 self.listener.reply(addr, ProtoEvent::Hello { commit: local_commit() }).await;
+                                self.emulation_proxy.request_displays(addr);
                                 self.event_tx.send(EmulationEvent::PeerHello { addr, commit }).expect("channel closed");
                             }
                             _ => {}
@@ -225,6 +232,10 @@ impl ListenTask {
                 }}
                 event = self.emulation_proxy.event() => {
                     self.event_tx.send(event).expect("channel closed");
+                }
+                displays = self.displays_rx.recv() => {
+                    let (addr, displays) = displays.expect("channel closed");
+                    self.send_displays(addr, &displays).await;
                 }
                 request = self.request_rx.recv() => match request.expect("channel closed") {
                     // reenable emulation
@@ -261,6 +272,18 @@ impl ListenTask {
         self.listener.terminate().await;
         self.emulation_proxy.terminate().await;
     }
+
+    async fn send_displays(&self, addr: SocketAddr, displays: &[Display]) {
+        let displays = &displays[..displays.len().min(MAX_DISPLAYS as usize)];
+        for (index, &display) in displays.iter().enumerate() {
+            let event = ProtoEvent::Display {
+                index: index as u8,
+                count: displays.len() as u8,
+                display,
+            };
+            self.listener.reply(addr, event).await;
+        }
+    }
 }
 
 /// proxy handling the actual input emulation,
@@ -277,6 +300,8 @@ enum ProxyRequest {
     Input(Event, SocketAddr),
     /// place the cursor
     Enter(EdgePoint),
+    /// report the displays for the given connection
+    Displays(SocketAddr),
     Remove(SocketAddr),
     Terminate,
     Reenable,
@@ -287,6 +312,7 @@ impl EmulationProxy {
         backend: Option<input_emulation::Backend>,
         window_id: Arc<Mutex<Option<WindowIdentifier>>>,
         notify_startup: Option<CancellationToken>,
+        displays_tx: Sender<(SocketAddr, Vec<Display>)>,
     ) -> Self {
         let (request_tx, request_rx) = channel();
         let (event_tx, event_rx) = channel();
@@ -297,6 +323,7 @@ impl EmulationProxy {
             exit_requested: exit_requested.clone(),
             request_rx,
             event_tx,
+            displays_tx,
             handles: Default::default(),
             next_id: 0,
             window_id,
@@ -340,6 +367,14 @@ impl EmulationProxy {
         }
     }
 
+    fn request_displays(&self, addr: SocketAddr) {
+        if self.emulation_active.get() {
+            self.request_tx
+                .send(ProxyRequest::Displays(addr))
+                .expect("channel closed");
+        }
+    }
+
     fn remove(&self, addr: SocketAddr) {
         self.request_tx
             .send(ProxyRequest::Remove(addr))
@@ -366,6 +401,7 @@ struct EmulationTask {
     exit_requested: Rc<Cell<bool>>,
     request_rx: Receiver<ProxyRequest>,
     event_tx: Sender<EmulationEvent>,
+    displays_tx: Sender<(SocketAddr, Vec<Display>)>,
     handles: HashMap<SocketAddr, EmulationHandle>,
     next_id: EmulationHandle,
     window_id: Arc<Mutex<Option<input_emulation::WindowIdentifier>>>,
@@ -395,6 +431,7 @@ impl EmulationTask {
                     ProxyRequest::Terminate => return,
                     ProxyRequest::Input(..) => { /* emulation inactive => ignore */ }
                     ProxyRequest::Enter(..) => { /* emulation inactive => ignore */ }
+                    ProxyRequest::Displays(..) => { /* emulation inactive => ignore */ }
                     ProxyRequest::Remove(..) => { /* emulation inactive => ignore */ }
                 }
             }
@@ -462,6 +499,10 @@ impl EmulationTask {
                         emulation.consume(event, handle).await?;
                     },
                     ProxyRequest::Enter(point) => emulation.enter(point).await?,
+                    ProxyRequest::Displays(addr) => {
+                        // already closed when terminating
+                        let _ = self.displays_tx.send((addr, emulation.displays()));
+                    }
                     ProxyRequest::Remove(addr) => {
                         if let Some(handle) = self.handles.remove(&addr) {
                             emulation.destroy(handle).await;
@@ -499,6 +540,7 @@ async fn wait_for_termination(rx: &mut Receiver<ProxyRequest>) {
             ProxyRequest::Terminate => return,
             ProxyRequest::Input(_, _) => continue,
             ProxyRequest::Enter(_) => continue,
+            ProxyRequest::Displays(_) => continue,
             ProxyRequest::Remove(_) => continue,
             ProxyRequest::Reenable => continue,
         }
