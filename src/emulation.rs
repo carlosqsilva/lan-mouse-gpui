@@ -72,6 +72,7 @@ enum EmulationRequest {
     Reenable,
     Release(SocketAddr),
     ChangePort(u16),
+    DisconnectUnauthorized,
     Terminate,
 }
 
@@ -108,6 +109,13 @@ impl Emulation {
     pub(crate) fn reenable(&self) {
         self.request_tx
             .send(EmulationRequest::Reenable)
+            .expect("channel closed");
+    }
+
+    /// must be called after removing an authorized key
+    pub(crate) fn disconnect_unauthorized(&self) {
+        self.request_tx
+            .send(EmulationRequest::DisconnectUnauthorized)
             .expect("channel closed");
     }
 
@@ -208,6 +216,7 @@ impl ListenTask {
                         let result = self.listener.port_changed().await;
                         self.event_tx.send(EmulationEvent::PortChanged(result)).expect("channel closed");
                     }
+                    EmulationRequest::DisconnectUnauthorized => self.listener.disconnect_unauthorized().await,
                     EmulationRequest::Terminate => break,
                 },
                 _ = interval.tick() => {

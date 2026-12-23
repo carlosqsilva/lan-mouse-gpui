@@ -355,6 +355,7 @@ impl Service {
             .write()
             .unwrap()
             .clone_from(&authorized_keys);
+        self.emulation.disconnect_unauthorized();
         self.sync_frontend();
     }
 
@@ -574,6 +575,7 @@ impl Service {
 
     fn remove_authorized_key(&mut self, fp: String) {
         self.authorized_keys.write().expect("lock").remove(&fp);
+        self.emulation.disconnect_unauthorized();
         let keys = self.authorized_keys.read().expect("lock").clone();
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
     }

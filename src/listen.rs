@@ -53,6 +53,7 @@ pub(crate) struct LanMouseListener {
     listen_tx: Sender<ListenEvent>,
     listen_task: JoinHandle<()>,
     conns: Rc<AsyncMutex<Vec<(SocketAddr, ArcConn)>>>,
+    authorized_keys: Arc<RwLock<HashMap<String, String>>>,
     request_port_change: Sender<u16>,
     port_changed: Receiver<Result<u16, ListenerCreationError>>,
 }
@@ -188,6 +189,7 @@ impl LanMouseListener {
 
         Ok(Self {
             conns,
+            authorized_keys,
             listen_rx,
             listen_tx,
             listen_task,
@@ -202,6 +204,24 @@ impl LanMouseListener {
 
     pub(crate) async fn port_changed(&mut self) -> Result<u16, ListenerCreationError> {
         self.port_changed.recv().await.expect("channel closed")
+    }
+
+    /// Certificates are only checked when connecting, so connections of devices
+    /// that are no longer authorized have to be closed explicitly.
+    pub(crate) async fn disconnect_unauthorized(&self) {
+        let conns = self.conns.lock().await.clone();
+        for (addr, conn) in conns {
+            let authorized = match peer_fingerprint(&conn).await {
+                Some(fp) => self.authorized_keys.read().expect("lock").contains_key(&fp),
+                None => false,
+            };
+            if !authorized {
+                log::info!("{addr} is no longer authorized, closing connection");
+                if let Err(e) = conn.close().await {
+                    log::warn!("could not close connection to {addr}: {e}");
+                }
+            }
+        }
     }
 
     pub(crate) async fn terminate(&mut self) {
@@ -233,15 +253,17 @@ impl LanMouseListener {
             .find(|(a, _)| *a == addr)
             .map(|(_, c)| c.clone())
         {
-            let conn: &DTLSConn = conn.as_any().downcast_ref().expect("dtls conn");
-            let certs = conn.connection_state().await.peer_certificates;
-            let cert = certs.first()?;
-            let fingerprint = crypto::generate_fingerprint(cert);
-            Some(fingerprint)
+            peer_fingerprint(&conn).await
         } else {
             None
         }
     }
+}
+
+async fn peer_fingerprint(conn: &ArcConn) -> Option<String> {
+    let conn: &DTLSConn = conn.as_any().downcast_ref().expect("dtls conn");
+    let certs = conn.connection_state().await.peer_certificates;
+    certs.first().map(|cert| crypto::generate_fingerprint(cert))
 }
 
 impl Stream for LanMouseListener {
