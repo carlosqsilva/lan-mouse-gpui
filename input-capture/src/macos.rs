@@ -38,12 +38,24 @@ use tokio::sync::{
     oneshot,
 };
 
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Bounds {
     xmin: f64,
     xmax: f64,
     ymin: f64,
     ymax: f64,
+}
+
+impl Bounds {
+    /// smallest bounds containing all `displays`, `None` if there are none
+    fn enclosing(displays: impl IntoIterator<Item = Bounds>) -> Option<Bounds> {
+        displays.into_iter().reduce(|a, b| Bounds {
+            xmin: a.xmin.min(b.xmin),
+            xmax: a.xmax.max(b.xmax),
+            ymin: a.ymin.min(b.ymin),
+            ymax: a.ymax.max(b.ymax),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -116,13 +128,19 @@ impl InputCaptureState {
     fn update_bounds(&mut self) -> Result<(), MacosCaptureCreationError> {
         let active_ids =
             CGDisplay::active_displays().map_err(MacosCaptureCreationError::ActiveDisplays)?;
-        active_ids.iter().for_each(|d| {
+        // start from scratch, otherwise the bounds never shrink again
+        // after a display was removed
+        if let Some(bounds) = Bounds::enclosing(active_ids.iter().map(|d| {
             let bounds = CGDisplay::new(*d).bounds();
-            self.bounds.xmin = self.bounds.xmin.min(bounds.origin.x);
-            self.bounds.xmax = self.bounds.xmax.max(bounds.origin.x + bounds.size.width);
-            self.bounds.ymin = self.bounds.ymin.min(bounds.origin.y);
-            self.bounds.ymax = self.bounds.ymax.max(bounds.origin.y + bounds.size.height);
-        });
+            Bounds {
+                xmin: bounds.origin.x,
+                xmax: bounds.origin.x + bounds.size.width,
+                ymin: bounds.origin.y,
+                ymax: bounds.origin.y + bounds.size.height,
+            }
+        })) {
+            self.bounds = bounds;
+        }
 
         log::debug!("Updated displays bounds: {0:?}", self.bounds);
         Ok(())
@@ -906,5 +924,35 @@ bitflags! {
         const Mod3Mask = (1<<5);
         const Mod4Mask = (1<<6);
         const Mod5Mask = (1<<7);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_enclose_only_the_given_displays() {
+        let main = Bounds {
+            xmin: 0.,
+            xmax: 1440.,
+            ymin: 0.,
+            ymax: 900.,
+        };
+        let left = Bounds {
+            xmin: -1920.,
+            xmax: 0.,
+            ymin: -100.,
+            ymax: 980.,
+        };
+        let both = Bounds {
+            xmin: -1920.,
+            xmax: 1440.,
+            ymin: -100.,
+            ymax: 980.,
+        };
+        assert_eq!(Bounds::enclosing([main, left]), Some(both));
+        assert_eq!(Bounds::enclosing([main]), Some(main));
+        assert_eq!(Bounds::enclosing([]), None);
     }
 }
