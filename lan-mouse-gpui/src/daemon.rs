@@ -12,7 +12,7 @@ use futures::{StreamExt, channel::mpsc};
 use gpui_kit::*;
 use lan_mouse_ipc::{
     ClientConfig, ClientHandle, ClientState, FrontendEvent, FrontendRequest, FrontendRequestWriter,
-    IpcError, Status,
+    IpcError, Status, WindowIdentifier,
 };
 
 use crate::Service;
@@ -42,6 +42,8 @@ pub struct Daemon {
     writer: Option<FrontendRequestWriter>,
     /// the daemon was just spawned and is not expected to be connected yet
     pub starting: bool,
+    /// what the daemon can attach permission prompts to, `None` until known
+    window_id: Option<Option<WindowIdentifier>>,
     start_timeout: Option<Task<()>>,
     /// the macOS permission to capture and emulate input
     pub accessibility: bool,
@@ -92,6 +94,8 @@ impl Daemon {
             .detach();
             let mut this = Self {
                 accessibility: true,
+                // only Linux has something to wait for
+                window_id: cfg!(not(target_os = "linux")).then_some(None),
                 ..Self::default()
             };
             if service.is_owned() {
@@ -164,6 +168,21 @@ impl Daemon {
         cx.notify();
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn set_window_id(&mut self, id: Option<WindowIdentifier>) {
+        self.window_id = Some(id);
+        if self.is_connected() {
+            self.send_window_id();
+        }
+    }
+
+    /// A daemon started with `--wait-for-window` does nothing until it gets this.
+    fn send_window_id(&mut self) {
+        if let Some(id) = self.window_id.clone() {
+            self.request(FrontendRequest::WindowIdentifier(id));
+        }
+    }
+
     pub fn request(&mut self, request: FrontendRequest) {
         let Some(writer) = &mut self.writer else {
             log::warn!("not connected to the daemon, dropping {request:?}");
@@ -209,8 +228,7 @@ impl Daemon {
                 log::info!("connected to the daemon");
                 self.writer = Some(writer);
                 self.starting = false;
-                // A daemon started with `--wait-for-window` does nothing until it gets this.
-                self.request(FrontendRequest::WindowIdentifier(None));
+                self.send_window_id();
                 self.request(FrontendRequest::Sync);
             }
             Message::Disconnected => {
@@ -218,6 +236,7 @@ impl Daemon {
                 *self = Self {
                     service: self.service.take(),
                     starting: self.starting,
+                    window_id: self.window_id.take(),
                     start_timeout: self.start_timeout.take(),
                     accessibility: self.accessibility,
                     ignored: std::mem::take(&mut self.ignored),

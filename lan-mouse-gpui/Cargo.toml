@@ -17,6 +17,15 @@ futures = "0.3.28"
 lan-mouse-ipc = { path = "../lan-mouse-ipc", version = "0.4.0" }
 log = "0.4.20"
 
+# the same version and runtime as gpui uses, see `input-capture/Cargo.toml`
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13.9", default-features = false, features = [
+    "async-io",
+    "raw_handle",
+    "wayland",
+] }
+raw-window-handle = "0.6.2"
+
 [features]
 # lets tests control the window through the `GPUI_KIT_DRIVER` environment variable
 driver = ["gpui-kit/driver"]

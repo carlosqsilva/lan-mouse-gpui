@@ -12,6 +12,8 @@ mod macos_accessibility;
 #[cfg_attr(not(feature = "driver"), allow(dead_code))]
 mod macos_status_item;
 mod main_view;
+#[cfg(target_os = "linux")]
+mod wayland;
 
 use std::io;
 
@@ -72,7 +74,22 @@ fn show_main_window(cx: &mut App) {
                 MainWindow::Closed
             }
         };
-        cx.update(|cx| cx.set_global(state));
+        #[cfg(target_os = "linux")]
+        let window_id = match state {
+            MainWindow::Open(window) => {
+                let id = wayland::export_window(window, cx).await;
+                if id.is_none() {
+                    log::warn!("could not export the window, permission prompts are not attached");
+                }
+                id
+            }
+            _ => None,
+        };
+        cx.update(|cx| {
+            cx.set_global(state);
+            #[cfg(target_os = "linux")]
+            Daemon::global(cx).update(cx, |daemon, _| daemon.set_window_id(window_id));
+        });
     })
     .detach();
 }
@@ -197,6 +214,9 @@ pub fn run(service: impl Service) {
         cx.on_window_closed(|cx, _| {
             log::info!("window closed");
             cx.set_global(MainWindow::Closed);
+            // a daemon that keeps running must not use it any more
+            #[cfg(target_os = "linux")]
+            Daemon::global(cx).update(cx, |daemon, _| daemon.set_window_id(None));
         })
         .detach();
         cx.subscribe(&Daemon::global(cx), |_, _: &NewRequest, cx| {
