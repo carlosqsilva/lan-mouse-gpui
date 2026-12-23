@@ -9,9 +9,12 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
 };
 use gpui_kit::*;
-use lan_mouse_ipc::FrontendRequest;
+use lan_mouse_ipc::{DEFAULT_PORT, FrontendRequest};
 
-use crate::daemon::Daemon;
+use crate::{
+    client_row::{parse_port, port_text},
+    daemon::Daemon,
+};
 
 /// Asks whether an unknown device may control this computer.
 ///
@@ -143,6 +146,7 @@ pub struct AllowedDevices {
     daemon: Entity<Daemon>,
     name: Entity<InputState>,
     fingerprint: Entity<InputState>,
+    port: Entity<InputState>,
     adding: bool,
     invalid: bool,
 }
@@ -150,7 +154,19 @@ pub struct AllowedDevices {
 impl AllowedDevices {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let daemon = Daemon::global(cx);
-        cx.observe(&daemon, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&daemon, window, |this, _, window, cx| {
+            this.refresh_port(window, cx);
+            cx.notify();
+        })
+        .detach();
+        let port = cx.new(|cx| InputState::new(window, cx).placeholder(DEFAULT_PORT.to_string()));
+        // not on every change: each one would listen on an incomplete port
+        cx.subscribe_in(&port, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                this.commit_port(window, cx);
+            }
+        })
+        .detach();
         let fingerprint = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Fingerprint shown on the other device")
         });
@@ -161,12 +177,39 @@ impl AllowedDevices {
             }
         })
         .detach();
-        Self {
+        let mut this = Self {
             daemon,
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Name, e.g. laptop")),
             fingerprint,
+            port,
             adding: false,
             invalid: false,
+        };
+        this.refresh_port(window, cx);
+        this
+    }
+
+    /// Shows the port reported by the daemon, except while it is being edited.
+    fn refresh_port(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(port) = self.daemon.read(cx).port else {
+            return;
+        };
+        let text = port_text(port);
+        self.port.update(cx, |input, cx| {
+            if !input.focus_handle(cx).is_focused(window) && input.value() != text {
+                input.set_value(text, window, cx);
+            }
+        });
+    }
+
+    fn commit_port(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match parse_port(&self.port.read(cx).value()) {
+            Some(port) => self.daemon.update(cx, |daemon, _| {
+                if daemon.port != Some(port) {
+                    daemon.request(FrontendRequest::ChangePort(port));
+                }
+            }),
+            None => self.refresh_port(window, cx),
         }
     }
 
@@ -279,6 +322,7 @@ impl Render for AllowedDevices {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let daemon = self.daemon.read(cx);
         let own_fingerprint = daemon.fingerprint.clone();
+        let port_error = daemon.port_error.clone();
         let mut devices: Vec<_> = daemon.authorized.clone().into_iter().collect();
         devices.sort_by(|(fp1, name1), (fp2, name2)| (name1, fp1).cmp(&(name2, fp2)));
         let muted = cx.theme().muted_foreground;
@@ -334,6 +378,32 @@ impl Render for AllowedDevices {
                             ),
                     )
                     .child(fingerprint_text(&fingerprint, cx))
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .pt_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(heading("Port of this computer"))
+                            .child(hint("Other devices have to use the same one to connect.")),
+                    )
+                    .child(
+                        div()
+                            .w(px(96.))
+                            .child(Input::new(&self.port).aria_label("Port of this computer")),
+                    ),
+            )
+            .children(port_error.map(|error| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(format!("Could not change the port: {error}"))
             }))
     }
 }

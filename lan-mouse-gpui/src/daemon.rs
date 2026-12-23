@@ -51,6 +51,10 @@ pub struct Daemon {
     /// `None` until reported by the daemon
     pub emulation: Option<Status>,
     pub error: Option<String>,
+    /// port this computer listens on
+    pub port: Option<u16>,
+    /// why the port could not be changed
+    pub port_error: Option<String>,
     /// fingerprint of this computer
     pub fingerprint: Option<String>,
     /// names of the devices that may control this computer, by fingerprint
@@ -257,6 +261,10 @@ impl Daemon {
             FrontendEvent::CaptureStatus(status) => self.capture = Some(status),
             FrontendEvent::EmulationStatus(status) => self.emulation = Some(status),
             FrontendEvent::Error(error) => self.error = Some(error),
+            FrontendEvent::PortChanged(port, error) => {
+                self.port = Some(port);
+                self.port_error = error;
+            }
             FrontendEvent::PublicKeyFingerprint(fingerprint) => {
                 self.fingerprint = Some(fingerprint);
             }
@@ -268,8 +276,7 @@ impl Daemon {
                 self.authorized = authorized;
             }
             // not shown by this frontend yet
-            FrontendEvent::PortChanged(..)
-            | FrontendEvent::DeviceConnected { .. }
+            FrontendEvent::DeviceConnected { .. }
             | FrontendEvent::DeviceEntered { .. }
             | FrontendEvent::IncomingDisconnected(_)
             | FrontendEvent::ConnectionAttempt { .. } => {}
@@ -361,6 +368,16 @@ mod tests {
             daemon.add_request(i.to_string());
         }
         assert_eq!(daemon.requests.len(), MAX_REQUESTS);
+    }
+
+    #[test]
+    fn a_failed_port_change_keeps_the_port() {
+        let mut daemon = Daemon::default();
+        daemon.handle_event(FrontendEvent::PortChanged(4242, Some("in use".into())));
+        assert_eq!(daemon.port, Some(4242));
+        assert_eq!(daemon.port_error.as_deref(), Some("in use"));
+        daemon.handle_event(FrontendEvent::PortChanged(5000, None));
+        assert_eq!((daemon.port, daemon.port_error), (Some(5000), None));
     }
 
     #[test]

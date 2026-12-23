@@ -319,14 +319,14 @@ fn parse_hostname(text: &str) -> Option<String> {
 }
 
 /// An empty text is the default port.
-fn parse_port(text: &str) -> Option<u16> {
+pub fn parse_port(text: &str) -> Option<u16> {
     match text.trim() {
         "" => Some(DEFAULT_PORT),
         text => text.parse().ok().filter(|port| *port != 0),
     }
 }
 
-fn port_text(port: u16) -> String {
+pub fn port_text(port: u16) -> String {
     match port {
         DEFAULT_PORT => String::new(),
         port => port.to_string(),
