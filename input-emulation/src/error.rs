@@ -6,17 +6,10 @@ pub enum InputEmulationError {
     Emulate(#[from] EmulationError),
 }
 
-#[cfg(any(libei, rdp))]
+#[cfg(libei)]
 use ashpd::{Error::Response, desktop::ResponseError};
 use std::io;
 use thiserror::Error;
-
-#[cfg(wlroots)]
-use wayland_client::{
-    ConnectError, DispatchError,
-    backend::WaylandError,
-    globals::{BindError, GlobalError},
-};
 
 #[derive(Debug, Error)]
 pub enum EmulationError {
@@ -25,10 +18,7 @@ pub enum EmulationError {
     #[cfg(libei)]
     #[error("libei error: `{0}`")]
     Libei(#[from] reis::Error),
-    #[cfg(wlroots)]
-    #[error("wayland error: `{0}`")]
-    Wayland(#[from] wayland_client::backend::WaylandError),
-    #[cfg(any(rdp, libei))]
+    #[cfg(libei)]
     #[error("xdg-desktop-portal: `{0}`")]
     Ashpd(#[from] ashpd::Error),
     #[error("io error: `{0}`")]
@@ -37,18 +27,9 @@ pub enum EmulationError {
 
 #[derive(Debug, Error)]
 pub enum EmulationCreationError {
-    #[cfg(wlroots)]
-    #[error("wlroots backend: `{0}`")]
-    Wlroots(#[from] WlrootsEmulationCreationError),
     #[cfg(libei)]
     #[error("libei backend: `{0}`")]
     Libei(#[from] LibeiEmulationCreationError),
-    #[cfg(rdp)]
-    #[error("xdg-desktop-portal: `{0}`")]
-    Xdp(#[from] XdpEmulationCreationError),
-    #[cfg(x11)]
-    #[error("x11: `{0}`")]
-    X11(#[from] X11EmulationCreationError),
     #[cfg(target_os = "macos")]
     #[error("macos: `{0}`")]
     MacOs(#[from] MacOSEmulationCreationError),
@@ -58,58 +39,18 @@ pub enum EmulationCreationError {
 
 impl EmulationCreationError {
     /// request was intentionally denied by the user
+    #[cfg(libei)]
     pub(crate) fn cancelled_by_user(&self) -> bool {
-        #[cfg(libei)]
-        if matches!(
+        matches!(
             self,
             EmulationCreationError::Libei(LibeiEmulationCreationError::Ashpd(Response(
                 ResponseError::Cancelled,
             )))
-        ) {
-            return true;
-        }
-        #[cfg(rdp)]
-        if matches!(
-            self,
-            EmulationCreationError::Xdp(XdpEmulationCreationError::Ashpd(Response(
-                ResponseError::Cancelled,
-            )))
-        ) {
-            return true;
-        }
-        false
+        )
     }
-}
-
-#[cfg(wlroots)]
-#[derive(Debug, Error)]
-pub enum WlrootsEmulationCreationError {
-    #[error(transparent)]
-    Connect(#[from] ConnectError),
-    #[error(transparent)]
-    Global(#[from] GlobalError),
-    #[error(transparent)]
-    Wayland(#[from] WaylandError),
-    #[error(transparent)]
-    Bind(#[from] WaylandBindError),
-    #[error(transparent)]
-    Dispatch(#[from] DispatchError),
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-}
-
-#[cfg(wlroots)]
-#[derive(Debug, Error)]
-#[error("wayland protocol \"{protocol}\" not supported: {inner}")]
-pub struct WaylandBindError {
-    inner: BindError,
-    protocol: &'static str,
-}
-
-#[cfg(wlroots)]
-impl WaylandBindError {
-    pub(crate) fn new(inner: BindError, protocol: &'static str) -> Self {
-        Self { inner, protocol }
+    #[cfg(not(libei))]
+    pub(crate) fn cancelled_by_user(&self) -> bool {
+        false
     }
 }
 
@@ -122,20 +63,6 @@ pub enum LibeiEmulationCreationError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Reis(#[from] reis::Error),
-}
-
-#[cfg(rdp)]
-#[derive(Debug, Error)]
-pub enum XdpEmulationCreationError {
-    #[error(transparent)]
-    Ashpd(#[from] ashpd::Error),
-}
-
-#[cfg(x11)]
-#[derive(Debug, Error)]
-pub enum X11EmulationCreationError {
-    #[error("could not open display")]
-    OpenDisplay,
 }
 
 #[cfg(target_os = "macos")]

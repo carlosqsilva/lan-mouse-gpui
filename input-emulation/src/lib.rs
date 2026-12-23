@@ -9,15 +9,6 @@ use input_event::{Event, KeyboardEvent};
 
 pub use self::error::{EmulationCreationError, EmulationError, InputEmulationError};
 
-#[cfg(x11)]
-mod x11;
-
-#[cfg(wlroots)]
-mod wlroots;
-
-#[cfg(rdp)]
-mod xdg_desktop_portal;
-
 #[cfg(libei)]
 mod libei;
 
@@ -32,14 +23,8 @@ pub type EmulationHandle = u64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Backend {
-    #[cfg(wlroots)]
-    Wlroots,
     #[cfg(libei)]
     Libei,
-    #[cfg(rdp)]
-    Xdp,
-    #[cfg(x11)]
-    X11,
     #[cfg(target_os = "macos")]
     MacOs,
     Dummy,
@@ -48,14 +33,8 @@ pub enum Backend {
 impl Display for Backend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            #[cfg(wlroots)]
-            Backend::Wlroots => write!(f, "wlroots"),
             #[cfg(libei)]
             Backend::Libei => write!(f, "libei"),
-            #[cfg(rdp)]
-            Backend::Xdp => write!(f, "xdg-desktop-portal"),
-            #[cfg(x11)]
-            Backend::X11 => write!(f, "X11"),
             #[cfg(target_os = "macos")]
             Backend::MacOs => write!(f, "macos"),
             Backend::Dummy => write!(f, "dummy"),
@@ -70,11 +49,11 @@ pub struct InputEmulation {
 }
 
 /// identifies the window that portal dialogs are attached to
-#[cfg(any(libei, rdp))]
+#[cfg(libei)]
 pub use ashpd::WindowIdentifierType as WindowIdentifier;
 
 /// no portal backend available -> there is never a window to attach to
-#[cfg(not(any(libei, rdp)))]
+#[cfg(not(libei))]
 #[derive(Clone, Debug)]
 pub enum WindowIdentifier {}
 
@@ -84,16 +63,8 @@ impl InputEmulation {
         _window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
     ) -> Result<InputEmulation, EmulationCreationError> {
         let emulation: Box<dyn Emulation> = match backend {
-            #[cfg(wlroots)]
-            Backend::Wlroots => Box::new(wlroots::WlrootsEmulation::new()?),
             #[cfg(libei)]
             Backend::Libei => Box::new(libei::LibeiEmulation::new(_window_identifier).await?),
-            #[cfg(x11)]
-            Backend::X11 => Box::new(x11::X11Emulation::new()?),
-            #[cfg(rdp)]
-            Backend::Xdp => {
-                Box::new(xdg_desktop_portal::DesktopPortalEmulation::new(_window_identifier).await?)
-            }
             #[cfg(target_os = "macos")]
             Backend::MacOs => Box::new(macos::MacOSEmulation::new()?),
             Backend::Dummy => Box::new(dummy::DummyEmulation::new()),
@@ -118,14 +89,8 @@ impl InputEmulation {
         }
 
         for backend in [
-            #[cfg(wlroots)]
-            Backend::Wlroots,
             #[cfg(libei)]
             Backend::Libei,
-            #[cfg(rdp)]
-            Backend::Xdp,
-            #[cfg(x11)]
-            Backend::X11,
             #[cfg(target_os = "macos")]
             Backend::MacOs,
             Backend::Dummy,

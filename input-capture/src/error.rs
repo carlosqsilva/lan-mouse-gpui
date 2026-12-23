@@ -8,15 +8,6 @@ pub enum InputCaptureError {
     Capture(#[from] CaptureError),
 }
 
-#[cfg(layer_shell)]
-use std::io;
-#[cfg(layer_shell)]
-use wayland_client::{
-    ConnectError, DispatchError,
-    backend::WaylandError,
-    globals::{BindError, GlobalError},
-};
-
 #[cfg(libei)]
 use ashpd::desktop::ResponseError;
 
@@ -70,12 +61,6 @@ pub enum CaptureCreationError {
     #[cfg(libei)]
     #[error("error creating input-capture-portal backend: `{0}`")]
     Libei(#[from] LibeiCaptureCreationError),
-    #[cfg(layer_shell)]
-    #[error("error creating layer-shell capture backend: `{0}`")]
-    LayerShell(#[from] LayerShellCaptureCreationError),
-    #[cfg(x11)]
-    #[error("error creating x11 capture backend: `{0}`")]
-    X11(#[from] X11InputCaptureCreationError),
     #[cfg(target_os = "macos")]
     #[error("error creating macos capture backend: `{0}`")]
     MacOS(#[from] MacosCaptureCreationError),
@@ -103,45 +88,6 @@ impl CaptureCreationError {
 pub enum LibeiCaptureCreationError {
     #[error("xdg-desktop-portal: `{0}`")]
     Ashpd(#[from] ashpd::Error),
-}
-
-#[cfg(layer_shell)]
-#[derive(Debug, Error)]
-#[error("{protocol} protocol not supported: {inner}")]
-pub struct WaylandBindError {
-    inner: BindError,
-    protocol: &'static str,
-}
-
-#[cfg(layer_shell)]
-impl WaylandBindError {
-    pub(crate) fn new(inner: BindError, protocol: &'static str) -> Self {
-        Self { inner, protocol }
-    }
-}
-
-#[cfg(layer_shell)]
-#[derive(Debug, Error)]
-pub enum LayerShellCaptureCreationError {
-    #[error(transparent)]
-    Connect(#[from] ConnectError),
-    #[error(transparent)]
-    Global(#[from] GlobalError),
-    #[error(transparent)]
-    Wayland(#[from] WaylandError),
-    #[error(transparent)]
-    Bind(#[from] WaylandBindError),
-    #[error(transparent)]
-    Dispatch(#[from] DispatchError),
-    #[error(transparent)]
-    Io(#[from] io::Error),
-}
-
-#[cfg(x11)]
-#[derive(Debug, Error)]
-pub enum X11InputCaptureCreationError {
-    #[error("X11 input capture is not yet implemented :(")]
-    NotImplemented,
 }
 
 #[cfg(target_os = "macos")]

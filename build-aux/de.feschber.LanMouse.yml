@@ -21,7 +21,6 @@ build-options:
 
 finish-args:
   - "--socket=wayland"
-  - "--socket=fallback-x11"
   - "--device=dri"
   - "--socket=session-bus"
   - "--share=network"

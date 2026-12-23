@@ -134,12 +134,6 @@ pub enum CaptureBackend {
     #[cfg(libei_capture)]
     #[serde(rename = "input-capture-portal")]
     InputCapturePortal,
-    #[cfg(layer_shell_capture)]
-    #[serde(rename = "layer-shell")]
-    LayerShell,
-    #[cfg(x11_capture)]
-    #[serde(rename = "x11")]
-    X11,
     #[cfg(target_os = "macos")]
     #[serde(rename = "macos")]
     MacOs,
@@ -152,10 +146,6 @@ impl Display for CaptureBackend {
         match self {
             #[cfg(libei_capture)]
             CaptureBackend::InputCapturePortal => write!(f, "input-capture-portal"),
-            #[cfg(layer_shell_capture)]
-            CaptureBackend::LayerShell => write!(f, "layer-shell"),
-            #[cfg(x11_capture)]
-            CaptureBackend::X11 => write!(f, "X11"),
             #[cfg(target_os = "macos")]
             CaptureBackend::MacOs => write!(f, "MacOS"),
             CaptureBackend::Dummy => write!(f, "dummy"),
@@ -168,10 +158,6 @@ impl From<CaptureBackend> for input_capture::Backend {
         match backend {
             #[cfg(libei_capture)]
             CaptureBackend::InputCapturePortal => Self::InputCapturePortal,
-            #[cfg(layer_shell_capture)]
-            CaptureBackend::LayerShell => Self::LayerShell,
-            #[cfg(x11_capture)]
-            CaptureBackend::X11 => Self::X11,
             #[cfg(target_os = "macos")]
             CaptureBackend::MacOs => Self::MacOs,
             CaptureBackend::Dummy => Self::Dummy,
@@ -181,18 +167,9 @@ impl From<CaptureBackend> for input_capture::Backend {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
 pub enum EmulationBackend {
-    #[cfg(wlroots_emulation)]
-    #[serde(rename = "wlroots")]
-    Wlroots,
     #[cfg(libei_emulation)]
     #[serde(rename = "libei")]
     Libei,
-    #[cfg(rdp_emulation)]
-    #[serde(rename = "xdp")]
-    Xdp,
-    #[cfg(x11_emulation)]
-    #[serde(rename = "x11")]
-    X11,
     #[cfg(target_os = "macos")]
     #[serde(rename = "macos")]
     MacOs,
@@ -203,14 +180,8 @@ pub enum EmulationBackend {
 impl From<EmulationBackend> for input_emulation::Backend {
     fn from(backend: EmulationBackend) -> Self {
         match backend {
-            #[cfg(wlroots_emulation)]
-            EmulationBackend::Wlroots => Self::Wlroots,
             #[cfg(libei_emulation)]
             EmulationBackend::Libei => Self::Libei,
-            #[cfg(rdp_emulation)]
-            EmulationBackend::Xdp => Self::Xdp,
-            #[cfg(x11_emulation)]
-            EmulationBackend::X11 => Self::X11,
             #[cfg(target_os = "macos")]
             EmulationBackend::MacOs => Self::MacOs,
             EmulationBackend::Dummy => Self::Dummy,
@@ -221,14 +192,8 @@ impl From<EmulationBackend> for input_emulation::Backend {
 impl Display for EmulationBackend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            #[cfg(wlroots_emulation)]
-            EmulationBackend::Wlroots => write!(f, "wlroots"),
             #[cfg(libei_emulation)]
             EmulationBackend::Libei => write!(f, "libei"),
-            #[cfg(rdp_emulation)]
-            EmulationBackend::Xdp => write!(f, "xdg-desktop-portal"),
-            #[cfg(x11_emulation)]
-            EmulationBackend::X11 => write!(f, "X11"),
             #[cfg(target_os = "macos")]
             EmulationBackend::MacOs => write!(f, "macos"),
             EmulationBackend::Dummy => write!(f, "dummy"),

@@ -11,7 +11,6 @@ futures = "0.3.28"
 futures-core = "0.3.30"
 log = "0.4.22"
 input-event = { path = "../input-event", version = "0.4.0" }
-tempfile = "3.25.0"
 thiserror = "2.0.0"
 tokio = { version = "1.32.0", features = [
     "io-util",
@@ -30,16 +29,6 @@ tokio-util = "0.7.11"
 
 
 [target.'cfg(all(unix, not(target_os="macos")))'.dependencies]
-wayland-client = { version = "0.31.1", optional = true }
-wayland-protocols = { version = "0.32.1", features = [
-    "client",
-    "staging",
-    "unstable",
-], optional = true }
-wayland-protocols-wlr = { version = "0.3.1", features = [
-    "client",
-], optional = true }
-x11 = { version = "2.21.0", features = ["xlib", "xtest"], optional = true }
 ashpd = { version = "0.13.9", default-features = false, features = [
     "input_capture",
     "tokio",
@@ -55,11 +44,5 @@ keycode = "1.0.0"
 bitflags = "2.6.0"
 
 [features]
-default = ["layer_shell", "x11", "libei"]
-layer_shell = [
-    "dep:wayland-client",
-    "dep:wayland-protocols",
-    "dep:wayland-protocols-wlr",
-]
-x11 = ["dep:x11"]
+default = ["libei"]
 libei = ["dep:reis", "dep:ashpd"]

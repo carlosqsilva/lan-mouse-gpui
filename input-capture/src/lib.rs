@@ -22,12 +22,6 @@ mod libei;
 #[cfg(target_os = "macos")]
 mod macos;
 
-#[cfg(layer_shell)]
-mod layer_shell;
-
-#[cfg(x11)]
-mod x11;
-
 /// fallback input capture (does not produce events)
 mod dummy;
 
@@ -85,10 +79,6 @@ impl Display for Position {
 pub enum Backend {
     #[cfg(libei)]
     InputCapturePortal,
-    #[cfg(layer_shell)]
-    LayerShell,
-    #[cfg(x11)]
-    X11,
     #[cfg(target_os = "macos")]
     MacOs,
     Dummy,
@@ -99,10 +89,6 @@ impl Display for Backend {
         match self {
             #[cfg(libei)]
             Backend::InputCapturePortal => write!(f, "input-capture-portal"),
-            #[cfg(layer_shell)]
-            Backend::LayerShell => write!(f, "layer-shell"),
-            #[cfg(x11)]
-            Backend::X11 => write!(f, "X11"),
             #[cfg(target_os = "macos")]
             Backend::MacOs => write!(f, "MacOS"),
             Backend::Dummy => write!(f, "dummy"),
@@ -306,10 +292,6 @@ async fn create_backend(
         Backend::InputCapturePortal => Ok(Box::new(
             libei::LibeiInputCapture::new(_window_identifier).await?,
         )),
-        #[cfg(layer_shell)]
-        Backend::LayerShell => Ok(Box::new(layer_shell::LayerShellInputCapture::new()?)),
-        #[cfg(x11)]
-        Backend::X11 => Ok(Box::new(x11::X11InputCapture::new()?)),
         #[cfg(target_os = "macos")]
         Backend::MacOs => Ok(Box::new(macos::MacOSInputCapture::new().await?)),
         Backend::Dummy => Ok(Box::new(dummy::DummyInputCapture::new())),
@@ -331,10 +313,6 @@ async fn create(
     for backend in [
         #[cfg(libei)]
         Backend::InputCapturePortal,
-        #[cfg(layer_shell)]
-        Backend::LayerShell,
-        #[cfg(x11)]
-        Backend::X11,
         #[cfg(target_os = "macos")]
         Backend::MacOs,
     ] {

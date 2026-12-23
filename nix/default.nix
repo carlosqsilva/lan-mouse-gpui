@@ -1,12 +1,9 @@
 {
-  stdenv,
   rustPlatform,
   lib,
   pkg-config,
-  libX11,
   gtk4,
   libadwaita,
-  libXtst,
   wrapGAppsHook4,
   librsvg,
   libgit2,
@@ -32,10 +29,6 @@ rustPlatform.buildRustPackage {
     libadwaita
     librsvg
     libgit2
-  ]
-  ++ lib.optionals stdenv.hostPlatform.isLinux [
-    libX11
-    libXtst
   ];
 
   src = builtins.path {
@@ -54,9 +47,9 @@ rustPlatform.buildRustPackage {
     description = "Lan Mouse is a mouse and keyboard sharing software";
     longDescription = ''
       Lan Mouse is a mouse and keyboard sharing software similar to universal-control on Apple devices. It allows for using multiple pcs with a single set of mouse and keyboard. This is also known as a Software KVM switch.
-      The primary target is Wayland on Linux but MacOS and Linux on Xorg have partial support as well (see below for more details).
+      It supports MacOS and KDE Plasma on Wayland.
     '';
     mainProgram = pname;
-    platforms = platforms.all;
+    platforms = platforms.linux ++ platforms.darwin;
   };
 }

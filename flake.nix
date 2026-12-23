@@ -98,10 +98,6 @@
                 gtk4
                 libadwaita
                 librsvg
-              ]
-              ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-                libX11
-                libXtst
               ];
             env.RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
           };

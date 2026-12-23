@@ -91,16 +91,13 @@ const WINDOW_ID_TIMEOUT: Duration = Duration::from_secs(5);
 fn to_emulation_window_id(
     handle: Option<lan_mouse_ipc::WindowIdentifier>,
 ) -> Option<input_emulation::WindowIdentifier> {
-    #[cfg(any(libei_emulation, rdp_emulation))]
+    #[cfg(libei_emulation)]
     return handle.map(|handle| match handle {
         lan_mouse_ipc::WindowIdentifier::Wayland(handle) => {
             input_emulation::WindowIdentifier::Wayland(handle)
         }
-        lan_mouse_ipc::WindowIdentifier::X11(xid) => {
-            input_emulation::WindowIdentifier::X11(xid.into())
-        }
     });
-    #[cfg(not(any(libei_emulation, rdp_emulation)))]
+    #[cfg(not(libei_emulation))]
     handle.and(None)
 }
 
@@ -112,9 +109,6 @@ fn to_capture_window_id(
     return handle.map(|handle| match handle {
         lan_mouse_ipc::WindowIdentifier::Wayland(handle) => {
             input_capture::WindowIdentifier::Wayland(handle)
-        }
-        lan_mouse_ipc::WindowIdentifier::X11(xid) => {
-            input_capture::WindowIdentifier::X11(xid.into())
         }
     });
     #[cfg(not(libei_capture))]
