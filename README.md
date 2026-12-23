@@ -31,27 +31,13 @@ There are currently no mitigations in place for timing side-channel attacks.
 
 ## OS Support
 
-Most current desktop environments and operating systems are fully supported, this includes
-- GNOME >= 45
-- KDE Plasma >= 6.1
-- Most wlroots based compositors, including Sway (>= 1.8), Hyprland and Wayfire
-- Windows
+This fork supports
+- KDE Plasma >= 6.1 on Wayland
 - MacOS
 
-
-### Caveats / Known Issues
-
-> [!Important]
-> - **X11** currently only has support for input emulation, i.e. can only be used on the receiving end.
->
-> - **Sway / wlroots**: Wlroots based compositors without libei support on the receiving end currently do not handle modifier events on the client side.
-> This results in CTRL / SHIFT / ALT / SUPER keys not working with a sending device that is NOT using the `layer-shell` backend
->
-> - **Wayfire**: If you are using [Wayfire](https://github.com/WayfireWM/wayfire), make sure to use a recent version (must be newer than October 23rd) and **add `shortcuts-inhibit` to the list of plugins in your wayfire config!**
-> Otherwise input capture will not work.
->
-> - **Windows**: The mouse cursor will be invisible when sending input to a Windows system if
-> there is no real mouse connected to the machine.
+GNOME >= 45 offers the same `libei` interface as KDE, but is not tested.
+Windows, X11 and wlroots based compositors are not supported. Use
+[upstream Lan Mouse](https://github.com/feschber/lan-mouse) for those.
 
 For more detailed information about os support see [Detailed OS Support](#detailed-os-support)
 
@@ -113,23 +99,12 @@ dnf install lan-mouse
 </details>
 
 <details>
-    <summary>Windows</summary>
-
-Lan Mouse can be installed from the [winget community repositories](https://github.com/microsoft/winget-pkgs/tree/master/manifests/f/feschber/LanMouse):
-
-```sh
-winget install lan-mouse
-```
-
-</details>
-
-<details>
     <summary>Manual Installation</summary>
 
 First make sure to [install the necessary dependencies](#installing-dependencies-for-development--compiling-from-source).
 
-Precompiled release binaries for Windows, MacOS and Linux are available in the [releases section](https://github.com/feschber/lan-mouse/releases).
-For Windows, use the installer `lan-mouse-setup-x86_64.exe`, or the .zip file, which also includes the dependencies. For other operating systems see [Installing Dependencies](#installing-dependencies-for-development--compiling-from-source).
+Precompiled release binaries for MacOS and Linux are available in the [releases section](https://github.com/feschber/lan-mouse/releases).
+For the required libraries see [Installing Dependencies](#installing-dependencies-for-development--compiling-from-source).
 
 Alternatively, the `lan-mouse` binary can be compiled from source (see below).
 
@@ -184,11 +159,9 @@ rust toolchain.
 Additionally, available backends and frontends can be configured manually via
 [cargo features](https://doc.rust-lang.org/cargo/reference/features.html).
 
-E.g. if only support for sway is needed, the following command produces
-an executable with support for only the `layer-shell` capture backend
-and `wlroots` emulation backend:
+E.g. the following command produces an executable without the GTK frontend:
 ```sh
-cargo build --no-default-features --features layer_shell_capture,wlroots_emulation
+cargo build --no-default-features --features libei_capture,libei_emulation
 ```
 For a detailed list of available features, checkout the [Cargo.toml](./Cargo.toml)
 </details>
@@ -234,7 +207,7 @@ cargo xtask bundle-macos
     <summary>Ubuntu and derivatives</summary>
 
 ```sh
-sudo apt install libadwaita-1-dev libgtk-4-dev libx11-dev libxtst-dev
+sudo apt install libadwaita-1-dev libgtk-4-dev
 ```
 </details>
 
@@ -242,7 +215,7 @@ sudo apt install libadwaita-1-dev libgtk-4-dev libx11-dev libxtst-dev
     <summary>Arch and derivatives</summary>
 
 ```sh
-sudo pacman -S libadwaita gtk libx11 libxtst
+sudo pacman -S libadwaita gtk
 ```
 </details>
 
@@ -250,7 +223,7 @@ sudo pacman -S libadwaita gtk libx11 libxtst
     <summary>Fedora and derivatives</summary>
 
 ```sh
-sudo dnf install libadwaita-devel libXtst-devel libX11-devel
+sudo dnf install libadwaita-devel
 ```
 </details>
 <details>
@@ -266,57 +239,6 @@ nix-shell .
 ```sh
 nix develop
 ```
-</details>
-
-<details>
-    <summary>Windows</summary>
-
-- First install [Rust](https://www.rust-lang.org/tools/install).
-
-- Then follow the instructions at [gtk-rs.org](https://gtk-rs.org/gtk4-rs/stable/latest/book/installation_windows.html)
-
-*TLDR:*
-
-Build gtk from source
-
-- The following commands should be run in an **admin power shell** instance:
-```sh
-# install chocolatey
-Set-ExecutionPolicy Bypass -Scope Process -Force; iex ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))
-
-# install gvsbuild dependencies
-choco install python git msys2 visualstudio2022-workload-vctools
-```
-
-- The following commands should be run in a **regular power shell** instance:
-
-```sh
-# install gvsbuild with python
-python -m pip install --user pipx
-python -m pipx ensurepath
-```
-
-- Relaunch your powershell instance so the changes in the environment are reflected.
-```sh
-pipx install gvsbuild
-
-# build gtk + libadwaita
-gvsbuild build gtk4 libadwaita librsvg adwaita-icon-theme
-```
-
-- **Make sure to add the directory** `C:\gtk-build\gtk\x64\release\bin`
-[**to the `PATH` environment variable**]((https://learn.microsoft.com/en-us/previous-versions/office/developer/sharepoint-2010/ee537574(v=office.14))). Otherwise the project will fail to build.
-
-To avoid building GTK from source, it is possible to disable
-the gtk frontend (see conditional compilation).
-
-To build the installers, install the [.NET SDK](https://dot.net/download) and run
-```sh
-# Builds Lan Mouse, the .msi and a setup .exe that also installs the Visual C++
-# runtime. Pass --gtk-dir if GTK is not in C:\gtk-build\gtk\x64\release.
-cargo xtask bundle-windows --release
-```
-The installers are written to `target\release\bundle\windows`.
 </details>
 
 ## Usage
@@ -369,9 +291,7 @@ lan-mouse daemon
 <details>
     <summary>Logs</summary>
 
-Lan Mouse logs to the terminal it is started from. On Windows, the start menu entry runs `lan-mousew.exe`,
-which is Lan Mouse without a console window. If that is not started from a terminal, the logs are written to `%LOCALAPPDATA%\lan-mouse\logs` instead:
-`gui.log` and `daemon.log`, and `gui.old.log` and `daemon.old.log` for the previous run.
+Lan Mouse logs to the terminal it is started from.
 
 The log level is set with the environment variable `LAN_MOUSE_LOG_LEVEL`
 (`error`, `warn`, `info`, `debug` or `trace`).
@@ -453,9 +373,7 @@ Where `left` can be either `left`, `right`, `top` or `bottom`.
 - [x] MacOS KeyCode Translation
 - [x] Libei Input Capture
 - [x] MacOS Input Capture
-- [x] Windows Input Capture
 - [x] Encryption
-- [ ] X11 Input Capture
 - [ ] Latency measurement and visualization
 - [ ] Bandwidth usage measurement and visualization
 - [ ] Clipboard support
@@ -472,37 +390,20 @@ The following sections detail the emulation and capture backends provided by lan
 
 ### Input Emulation Support
 
-| Desktop / Backend         | wlroots                  | libei                    | remote-desktop portal    | windows                  |   macos                                | x11                |
-|---------------------------|--------------------------|--------------------------|--------------------------|--------------------------|----------------------------------------|--------------------|
-| Wayland (wlroots)         | :heavy_check_mark:       |                          |                          |                          |                                        |                    |
-| Wayland (KDE)             |                          | :heavy_check_mark:       | :heavy_check_mark:       |                          |                                        |                    |
-| Wayland (Gnome)           |                          | :heavy_check_mark:       | :heavy_check_mark:       |                          |                                        |                    |
-| Windows                   |                          |                          |                          | :heavy_check_mark:       |                                        |                    |
-| MacOS                     |                          |                          |                          |                          |   :heavy_check_mark:                   |                    |
-| X11                       |                          |                          |                          |                          |                                        | :heavy_check_mark: |
+| Desktop / Backend         | libei                    | macos                    |
+|---------------------------|--------------------------|--------------------------|
+| Wayland (KDE)             | :heavy_check_mark:       |                          |
+| MacOS                     |                          | :heavy_check_mark:       |
 
-- `wlroots`: This backend makes use of the [wlr-virtual-pointer-unstable-v1](https://wayland.app/protocols/wlr-virtual-pointer-unstable-v1) and [virtual-keyboard-unstable-v1](https://wayland.app/protocols/virtual-keyboard-unstable-v1) protocols and is supported by most wlroots based compositors.
-- `libei`: This backend uses [libei](https://gitlab.freedesktop.org/libinput/libei) and is supported by GNOME >= 45 or KDE Plasma >= 6.1.
-- `xdp`: This backend uses the [freedesktop remote-desktop-portal](https://flatpak.github.io/xdg-desktop-portal/#gdbus-org.freedesktop.portal.RemoteDesktop) and is supported on GNOME and Plasma.
-- `x11`: Backend for X11 sessions.
-- `windows`: Backend for Windows.
+- `libei`: This backend uses [libei](https://gitlab.freedesktop.org/libinput/libei) through the [remote-desktop portal](https://flatpak.github.io/xdg-desktop-portal/#gdbus-org.freedesktop.portal.RemoteDesktop).
 - `macos`: Backend for MacOS.
-
-
 
 ### Input Capture Support
 
-| Desktop / Backend         | layer-shell              | libei                    | windows                  |   macos                                | x11 |
-|---------------------------|--------------------------|--------------------------|--------------------------|----------------------------------------|-----|
-| Wayland (wlroots)         | :heavy_check_mark:       |                          |                          |                                        |     |
-| Wayland (KDE)             | :heavy_check_mark:       | :heavy_check_mark:       |                          |                                        |     |
-| Wayland (Gnome)           |                          | :heavy_check_mark:       |                          |                                        |     |
-| Windows                   |                          |                          | :heavy_check_mark:       |                                        |     |
-| MacOS                     |                          |                          |                          |   :heavy_check_mark:                   |     |
-| X11                       |                          |                          |                          |                                        | WIP |
+| Desktop / Backend         | libei                    | macos                    |
+|---------------------------|--------------------------|--------------------------|
+| Wayland (KDE)             | :heavy_check_mark:       |                          |
+| MacOS                     |                          | :heavy_check_mark:       |
 
-- `layer-shell`: This backend creates a single pixel wide window on the edges of Displays to capture the cursor using the [layer-shell protocol](https://wayland.app/protocols/wlr-layer-shell-unstable-v1).
-- `libei`: This backend uses [libei](https://gitlab.freedesktop.org/libinput/libei) and is supported by GNOME >= 45 or KDE Plasma >= 6.1.
-- `windows`: Backend for input capture on Windows.
+- `libei`: This backend uses [libei](https://gitlab.freedesktop.org/libinput/libei) through the input-capture portal. In the configuration it is called `input-capture-portal`.
 - `macos`: Backend for input capture on MacOS.
-- `x11`: TODO (not yet supported)

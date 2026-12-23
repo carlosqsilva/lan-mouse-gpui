@@ -8,15 +8,13 @@ an event is either a mouse or keyboard event for now.
 The general Architecture is shown in the following flow chart:
 ```mermaid
 graph TD
-    A[Wayland Backend] -->|WaylandEvent| D{Input}
-    B[X11 Backend] -->|X11Event| D{Input}
-    C[Windows Backend] -->|WindowsEvent| D{Input}
+    A[libei Backend] -->|libei Event| D{Input}
+    B[macOS Backend] -->|macOS Event| D{Input}
     D -->|Abstract Event| E[Emitter]
     E -->|Udp Event| F[Receiver]
     F -->|Abstract Event| G{Dispatcher}
-    G -->|Wayland Event| H[Wayland Backend]
-    G -->|X11 Event| I[X11 Backend]
-    G -->|Windows Event| J[Windows Backend]
+    G -->|libei Event| H[libei Backend]
+    G -->|macOS Event| I[macOS Backend]
 ```
 
 ### Input
