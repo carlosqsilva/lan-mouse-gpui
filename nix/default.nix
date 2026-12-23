@@ -1,15 +1,22 @@
 {
   rustPlatform,
   lib,
+  stdenv,
   pkg-config,
-  gtk4,
-  libadwaita,
-  wrapGAppsHook4,
-  librsvg,
+  fontconfig,
   libgit2,
-  glib,
+  libGL,
+  libxkbcommon,
+  vulkan-loader,
+  wayland,
 }:
 let
+  # loaded at runtime
+  runtimeLibs = [
+    libGL
+    vulkan-loader
+    wayland
+  ];
   cargoToml = fromTOML (builtins.readFile ../Cargo.toml);
   pname = cargoToml.package.name;
   version = cargoToml.package.version;
@@ -20,15 +27,14 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [
     pkg-config
-    wrapGAppsHook4
   ];
 
   buildInputs = [
-    glib
-    gtk4
-    libadwaita
-    librsvg
     libgit2
+  ]
+  ++ lib.optionals stdenv.hostPlatform.isLinux [
+    fontconfig
+    libxkbcommon
   ];
 
   src = builtins.path {
@@ -40,7 +46,12 @@ rustPlatform.buildRustPackage {
 
   postInstall = ''
     install -Dm444 *.desktop -t $out/share/applications
-    install -Dm444 lan-mouse-gtk/resources/*.svg -t $out/share/icons/hicolor/scalable/apps
+    install -Dm444 resources/*.svg -t $out/share/icons/hicolor/scalable/apps
+  '';
+
+  # after the default fixup, which removes unused library paths
+  postFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
+    patchelf --add-rpath ${lib.makeLibraryPath runtimeLibs} $out/bin/lan-mouse
   '';
 
   meta = with lib; {

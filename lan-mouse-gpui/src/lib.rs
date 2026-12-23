@@ -1,4 +1,4 @@
-//! GPUI frontend, meant to replace the GTK one.
+//! Graphical frontend, based on GPUI.
 //!
 //! Talks to the daemon, which runs in its own process.
 

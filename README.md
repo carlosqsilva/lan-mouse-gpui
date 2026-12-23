@@ -15,12 +15,10 @@ Focus lies on performance, ease of use and a maintainable implementation that ca
 
 ***blazingly fast™*** because it's written in rust.
 
-- _Now with a gtk frontend_
-
 <picture>
     <source media="(prefers-color-scheme: dark)" srcset="/screenshots/dark.png?raw=true">
     <source media="(prefers-color-scheme: light)" srcset="/screenshots/light.png?raw=true">
-    <img alt="Screenshot of Lan-Mouse" srcset="/screenshots/dark.png">
+    <img alt="Screenshot of Lan-Mouse" src="/screenshots/dark.png" width="480">
 </picture>
 
 
@@ -115,10 +113,7 @@ sudo cp path/to/lan-mouse /usr/local/bin/
 
 # install app icon
 sudo mkdir -p /usr/local/share/icons/hicolor/scalable/apps
-sudo cp lan-mouse-gtk/resources/de.feschber.LanMouse.svg /usr/local/share/icons/hicolor/scalable/apps
-
-# update icon cache
-gtk-update-icon-cache /usr/local/share/icons/hicolor/
+sudo cp resources/de.feschber.LanMouse.svg /usr/local/share/icons/hicolor/scalable/apps
 
 # install desktop entry
 sudo mkdir -p /usr/local/share/applications
@@ -143,8 +138,8 @@ sudo cp target/release/lan-mouse /usr/local/bin/
 
 ### Compiling and installing via cargo:
 ```sh
-# will end up in ~/.cargo/bin
-cargo install lan-mouse
+# run in the root of this repository, will end up in ~/.cargo/bin
+cargo install --path .
 ```
 
 ### Compiling and installing via nix:
@@ -159,15 +154,11 @@ rust toolchain.
 Additionally, available backends and frontends can be configured manually via
 [cargo features](https://doc.rust-lang.org/cargo/reference/features.html).
 
-E.g. the following command produces an executable without the GTK frontend:
+E.g. the following command produces an executable without the graphical frontend, which is based on [GPUI](https://www.gpui.rs):
 ```sh
 cargo build --no-default-features --features libei_capture,libei_emulation
 ```
 
-There is also a new frontend based on [GPUI](https://www.gpui.rs), which is meant to replace the GTK one and does not need GTK or libadwaita:
-```sh
-cargo build --no-default-features --features gpui,libei_capture,libei_emulation
-```
 For a detailed list of available features, checkout the [Cargo.toml](./Cargo.toml)
 </details>
 
@@ -199,10 +190,8 @@ The `pre-commit` script runs `cargo fmt --all` (and fails if files were modified
 
 ```sh
 # Install dependencies
-brew install libadwaita pkg-config
 cargo install --locked cargo-bundle
-# Create the .app bundle: generates the icon, runs `cargo bundle`, then copies
-# all dynamic libraries into the bundle and updates it to find them there.
+# Create the .app bundle: generates the icon, runs `cargo bundle` and signs the app.
 # Pass --release for a release build.
 cargo xtask bundle-macos
 ```
@@ -212,7 +201,7 @@ cargo xtask bundle-macos
     <summary>Ubuntu and derivatives</summary>
 
 ```sh
-sudo apt install libadwaita-1-dev libgtk-4-dev
+sudo apt install build-essential pkg-config libfontconfig-dev libxkbcommon-dev
 ```
 </details>
 
@@ -220,7 +209,7 @@ sudo apt install libadwaita-1-dev libgtk-4-dev
     <summary>Arch and derivatives</summary>
 
 ```sh
-sudo pacman -S libadwaita gtk
+sudo pacman -S base-devel fontconfig libxkbcommon
 ```
 </details>
 
@@ -228,7 +217,7 @@ sudo pacman -S libadwaita gtk
     <summary>Fedora and derivatives</summary>
 
 ```sh
-sudo dnf install libadwaita-devel
+sudo dnf install gcc gcc-c++ pkgconf fontconfig-devel libxkbcommon-devel
 ```
 </details>
 <details>
@@ -248,17 +237,16 @@ nix develop
 
 ## Usage
 <details>
-    <summary>Gtk Frontend</summary>
+    <summary>Graphical Frontend</summary>
 
-By default the gtk frontend will open when running `lan-mouse`.
+By default the graphical frontend will open when running `lan-mouse`.
 
 To connect a device you want to control, simply click the `Add` button and enter the hostname
 of the device.
 
-On the *remote* device, authorize your *local* device for incoming traffic using the `Authorize` button
-under the "Incoming Connections" section.
-The fingerprint for authorization can be found under the general section of your *local* device.
-It is of the form "aa:bb:cc:..."
+When you first move the cursor to it, the *remote* device asks whether your *local* device may control it.
+Click `Allow` there if the fingerprint, of the form "aa:bb:cc:...", is the one shown on your *local* device
+under "Fingerprint of this computer". It can also be entered in advance with the `Add fingerprint` button.
 
 Authorized devices can be persisted using the configuration file (see [Configuration](#configuration)).
 
@@ -370,7 +358,7 @@ port = 4242
 Where `left` can be either `left`, `right`, `top` or `bottom`.
 
 ## Roadmap
-- [x] Graphical frontend (gtk + libadwaita)
+- [x] Graphical frontend (GPUI)
 - [x] respect xdg-config-home for config file location.
 - [x] IP Address switching
 - [x] Liveness tracking Automatically ungrab mouse when client unreachable

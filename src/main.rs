@@ -8,11 +8,9 @@ use lan_mouse::{
     service::{Service, ServiceError},
 };
 use lan_mouse_cli::CliError;
-#[cfg(all(feature = "gtk", not(feature = "gpui")))]
-use lan_mouse_gtk::GtkError;
 use lan_mouse_ipc::{IpcError, IpcListenerCreationError};
 use std::{future::Future, io, process};
-#[cfg(any(feature = "gtk", feature = "gpui"))]
+#[cfg(feature = "gpui")]
 use std::{
     thread,
     time::{Duration, Instant},
@@ -34,9 +32,6 @@ enum LanMouseError {
     Capture(#[from] InputCaptureError),
     #[error(transparent)]
     Emulation(#[from] InputEmulationError),
-    #[cfg(all(feature = "gtk", not(feature = "gpui")))]
-    #[error(transparent)]
-    Gtk(#[from] GtkError),
     #[error(transparent)]
     Cli(#[from] CliError),
 }
@@ -73,13 +68,13 @@ fn run() -> Result<(), LanMouseError> {
         None => {
             //  otherwise start the service as a child process and
             //  run a frontend
-            #[cfg(any(feature = "gtk", feature = "gpui"))]
+            #[cfg(feature = "gpui")]
             {
                 let mut service = OwnedService::default();
                 service.start()?;
-                run_frontend(service)?;
+                lan_mouse_gpui::run(service);
             }
-            #[cfg(not(any(feature = "gtk", feature = "gpui")))]
+            #[cfg(not(feature = "gpui"))]
             {
                 // run daemon if there is no frontend
                 match run_async(run_service(config)) {
@@ -110,27 +105,14 @@ where
     Ok(runtime.block_on(LocalSet::new().run_until(f))?)
 }
 
-#[cfg(feature = "gpui")]
-fn run_frontend(service: OwnedService) -> Result<(), LanMouseError> {
-    lan_mouse_gpui::run(service);
-    Ok(())
-}
-
-#[cfg(all(feature = "gtk", not(feature = "gpui")))]
-fn run_frontend(mut service: OwnedService) -> Result<(), LanMouseError> {
-    let res = lan_mouse_gtk::run(config::local_commit(), service.child.is_some());
-    service.stop()?;
-    Ok(res?)
-}
-
 /// The service if it was started by this process, as opposed to e.g. systemd.
-#[cfg(any(feature = "gtk", feature = "gpui"))]
+#[cfg(feature = "gpui")]
 #[derive(Default)]
 struct OwnedService {
     child: Option<process::Child>,
 }
 
-#[cfg(any(feature = "gtk", feature = "gpui"))]
+#[cfg(feature = "gpui")]
 impl OwnedService {
     /// does nothing if any service is already running
     fn start(&mut self) -> Result<(), io::Error> {
@@ -165,7 +147,7 @@ impl lan_mouse_gpui::Service for OwnedService {
 }
 
 /// gives the service a chance to terminate gracefully, e.g. to release pressed keys
-#[cfg(any(feature = "gtk", feature = "gpui"))]
+#[cfg(feature = "gpui")]
 fn stop_service(mut service: process::Child) -> Result<(), io::Error> {
     const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -189,7 +171,7 @@ fn stop_service(mut service: process::Child) -> Result<(), io::Error> {
     Ok(())
 }
 
-#[cfg(any(feature = "gtk", feature = "gpui"))]
+#[cfg(feature = "gpui")]
 fn start_service() -> Result<process::Child, io::Error> {
     let child = process::Command::new(std::env::current_exe()?)
         .args(std::env::args().skip(1))

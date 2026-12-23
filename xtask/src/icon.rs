@@ -112,7 +112,7 @@ fn render_menubar_template(tree: &usvg::Tree) -> Result<Pixmap> {
 mod tests {
     use super::*;
 
-    const APP_SVG: &str = include_str!("../../lan-mouse-gtk/resources/de.feschber.LanMouse.svg");
+    const APP_SVG: &str = include_str!("../../resources/de.feschber.LanMouse.svg");
 
     #[test]
     fn macos_icon() {

@@ -2,7 +2,7 @@
 
 ## Overview
 
-Lan Mouse is an open-source Software KVM sharing mouse/keyboard input across local networks. The Rust workspace combines a GTK frontend (to be replaced by the GPUI one in `lan-mouse-gpui`), CLI/daemon mode, and multi-OS capture/emulation backends for KDE Plasma on Wayland and macOS.
+Lan Mouse is an open-source Software KVM sharing mouse/keyboard input across local networks. The Rust workspace combines a GPUI frontend, CLI/daemon mode, and multi-OS capture/emulation backends for KDE Plasma on Wayland and macOS.
 
 ## Core principles
 
@@ -53,7 +53,7 @@ Run from repo root—no `cd` in scripts.
 ## Testing
 
 - Unit tests for utilities; integration tests for protocol behavior.
-- OS-specific backends: test via GTK/CLI on target OS or document manual verification.
+- OS-specific backends: test via GUI/CLI on target OS or document manual verification.
 - Dummy backend exercises pipeline without real dependencies.
 - Verify `terminate()` releases keys on unexpected disconnect.
 

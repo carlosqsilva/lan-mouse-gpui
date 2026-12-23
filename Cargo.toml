@@ -6,7 +6,6 @@ members = [
     "lan-mouse-ipc",
     "lan-mouse-cli",
     "lan-mouse-gpui",
-    "lan-mouse-gtk",
     "lan-mouse-proto",
     "xtask",
 ]
@@ -34,10 +33,10 @@ input-emulation = { path = "input-emulation", version = "0.4.0", default-feature
 input-capture = { path = "input-capture", version = "0.4.0", default-features = false }
 lan-mouse-cli = { path = "lan-mouse-cli", version = "0.3.0" }
 lan-mouse-gpui = { path = "lan-mouse-gpui", version = "0.1.0", optional = true }
-lan-mouse-gtk = { path = "lan-mouse-gtk", version = "0.3.0", optional = true, default-features = false }
 lan-mouse-ipc = { path = "lan-mouse-ipc", version = "0.4.0" }
 lan-mouse-proto = { path = "lan-mouse-proto", version = "0.3.0" }
-shadow-rs = { version = "1.2.0", features = ["metadata"] }
+# without git2, which would link to libgit2; only the build script needs it
+shadow-rs = { version = "1.2.0", default-features = false }
 
 toml = "0.8"
 toml_edit = { version = "0.22", features = ["serde"] }
@@ -76,28 +75,32 @@ libc = "0.2.148"
 
 [features]
 default = [
-    "gtk",
-    "gtk_wayland_window_id",
+    "gpui",
     "libei_capture",
     "libei_emulation",
 ]
-gtk = ["dep:lan-mouse-gtk"]
-# meant to replace the gtk frontend, used instead of it if both are enabled
+# graphical frontend
 gpui = ["dep:lan-mouse-gpui"]
 # lets tests control the gpui window, see `lan-mouse-gpui/Cargo.toml`
 gpui_driver = ["gpui", "lan-mouse-gpui/driver"]
-# attach input-capture / remote-desktop portal dialogs to the gtk window (wayland only)
-gtk_wayland_window_id = ["lan-mouse-gtk?/wayland_window_id"]
 libei_capture = ["input-event/libei", "input-capture/libei"]
 libei_emulation = ["input-event/libei", "input-emulation/libei"]
 
 [package.metadata.bundle]
 name = "Lan Mouse"
-icon = ["target/icon-macos.svg", "lan-mouse-gtk/resources/de.feschber.LanMouse.svg"]
+icon = ["target/icon-macos.svg", "resources/de.feschber.LanMouse.svg"]
 identifier = "de.feschber.LanMouse"
-deb_depends = [ "libadwaita-1-0" ]
+# mostly loaded at runtime, so not visible as dependencies of the executable
+deb_depends = [
+    "libegl1",
+    "libvulkan1",
+    "libwayland-client0",
+    "libwayland-egl1",
+    "libxkbcommon0",
+]
 resources = ["target/menubar-template.png"]
 
 [package.metadata.bundle.osx]
+minimum_system_version = "11.0"
 info_plist_exts = ["build-aux/macos-lsui-element.plist"]
 

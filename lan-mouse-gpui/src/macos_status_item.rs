@@ -1,4 +1,4 @@
-//! Menu bar item, adapted from `lan-mouse-gtk/src/macos_status_item.rs`.
+//! Menu bar item.
 //!
 //! Menu actions are sent over a channel instead of calling into the UI, because
 //! AppKit may invoke them while GPUI's `App` is already borrowed.

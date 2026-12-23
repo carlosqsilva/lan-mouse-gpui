@@ -38,17 +38,6 @@
                 inherit system;
                 overlays = [
                   rust-overlay.overlays.default
-                ]
-                ++ lib.optionals (system == "x86_64-darwin") [
-                  # libfyaml leaks literal string "none required" into libfyaml.pc on x86_64-darwin.
-                  (final: prev: {
-                    libfyaml = prev.libfyaml.overrideAttrs (old: {
-                      postFixup = (old.postFixup or "") + ''
-                        substituteInPlace $dev/lib/pkgconfig/libfyaml.pc \
-                          --replace-fail "none required" ""
-                      '';
-                    });
-                  })
                 ];
               };
               # Default toolchain for devshell
@@ -95,10 +84,22 @@
               [
                 rustToolchain
                 pkg-config
-                gtk4
-                libadwaita
-                librsvg
+              ]
+              ++ lib.optionals stdenv.hostPlatform.isLinux [
+                fontconfig
+                libxkbcommon
               ];
+            env.LD_LIBRARY_PATH = lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
+              lib.makeLibraryPath (
+                with pkgs;
+                [
+                  libGL
+                  libxkbcommon
+                  vulkan-loader
+                  wayland
+                ]
+              )
+            );
             env.RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
           };
         }

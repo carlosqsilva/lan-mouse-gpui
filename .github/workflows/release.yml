@@ -24,7 +24,7 @@ jobs:
     - name: install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install libadwaita-1-dev libgtk-4-dev
+        sudo apt-get install libfontconfig-dev libxkbcommon-dev
     - name: Release Build
       run: |
         cargo build --release
@@ -50,7 +50,7 @@ jobs:
     - name: install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install libadwaita-1-dev libgtk-4-dev
+        sudo apt-get install libfontconfig-dev libxkbcommon-dev
     - name: Release Build
       run: |
         cargo build --release
@@ -70,9 +70,6 @@ jobs:
           target/release/bundle/appimage/lan-mouse_*.AppImage
 
   macos-release-build:
-    # Build against conda-forge's GTK stack rather than Homebrew's: Homebrew's
-    # libraries require the macOS version of the runner, conda-forge's run on
-    # much older ones, and Homebrew no longer ships x86_64 bottles.
     name: macos-release-build (${{ matrix.name }})
     runs-on: macos-latest
     strategy:
@@ -82,11 +79,9 @@ jobs:
           - name: intel
             arch: x86_64
             target: x86_64-apple-darwin
-            conda-platform: osx-64
           - name: arm64
             arch: arm64
             target: aarch64-apple-darwin
-            conda-platform: osx-arm64
     env:
       ARCH: ${{ matrix.arch }}
       TARGET: ${{ matrix.target }}
@@ -94,67 +89,21 @@ jobs:
       ZIP: lan-mouse-macos-${{ matrix.name }}.zip
     steps:
     - uses: actions/checkout@v6
-    - name: Install host tools
-      # arm64 pkg-config, resource and schema compilation, plus glib for the
-      # Intel build's build scripts, which link gio on the host
-      run: brew install pkgconf glib
     - name: Install Rosetta
       if: matrix.arch == 'x86_64'
-      # x86_64 post-link scripts in conda packages and the smoke test need it
+      # to start the app below
       run: softwareupdate --install-rosetta --agree-to-license
-    - name: Install GTK from conda-forge
-      env:
-        CONDA_PLATFORM: ${{ matrix.conda-platform }}
-      run: |
-        mkdir -p "$RUNNER_TEMP/micromamba"
-        curl -Ls https://micro.mamba.pm/api/micromamba/osx-arm64/latest \
-          | tar -xj -C "$RUNNER_TEMP/micromamba" bin/micromamba
-        GTK_PREFIX="$RUNNER_TEMP/gtk-$ARCH"
-        # zlib and expat only add zlib.pc / expat.pc (libzlib and libexpat
-        # ship just the dylibs); gio-2.0, cairo and fontconfig require them.
-        # libintl-devel adds the unversioned libintl.dylib for glib's -lintl.
-        "$RUNNER_TEMP/micromamba/bin/micromamba" create --yes \
-          --root-prefix "$RUNNER_TEMP/micromamba" --prefix "$GTK_PREFIX" \
-          --platform "$CONDA_PLATFORM" --channel conda-forge --override-channels \
-          gtk4 libadwaita librsvg zlib expat libintl-devel
-        echo "GTK_PREFIX=$GTK_PREFIX" >> "$GITHUB_ENV"
-        # Builds for $TARGET only look at the conda .pc files, never
-        # Homebrew's. When cross-compiling, build scripts (glib-build-tools
-        # pulls in gio for lan-mouse-gtk's) are built for the arm64 host, so
-        # they keep using Homebrew's glib.
-        echo "PKG_CONFIG_LIBDIR_${TARGET//-/_}=$GTK_PREFIX/lib/pkgconfig:$GTK_PREFIX/share/pkgconfig" >> "$GITHUB_ENV"
-        echo "PKG_CONFIG_ALLOW_CROSS=1" >> "$GITHUB_ENV"
-    - name: Release Build
+    - name: Install cargo bundle
       run: |
         rustup target add "$TARGET"
-        # In the native arm64 build, build scripts link conda's libraries too,
-        # whose install names are relative to an rpath they do not have. This
-        # has to be exported in the script: macOS strips DYLD_* variables when
-        # starting bash.
-        export DYLD_FALLBACK_LIBRARY_PATH="$GTK_PREFIX/lib:/usr/local/lib:/usr/lib"
-        cargo build --release --target "$TARGET"
-    - name: Install cargo bundle
-      run: cargo install --locked cargo-bundle
+        cargo install --locked cargo-bundle
     - name: Bundle
-      run: |
-        # Some build scripts run again, see above.
-        export DYLD_FALLBACK_LIBRARY_PATH="$GTK_PREFIX/lib:/usr/local/lib:/usr/lib"
-        cargo xtask bundle-macos --release --target "$TARGET" --prefix "$GTK_PREFIX"
+      run: cargo xtask bundle-macos --release --target "$TARGET"
     - name: Check bundle
       run: |
-        # No library may still point into the conda prefix.
-        app="$BUNDLE/Lan Mouse.app"
-        if find "$app/Contents/MacOS" "$app/Contents/Frameworks" -type f \
-            | xargs -I{} otool -L {} | grep -F "$GTK_PREFIX"; then
-          echo "bundle still references $GTK_PREFIX" >&2
-          exit 1
-        fi
-        lipo -archs "$app/Contents/MacOS/lan-mouse" | grep -qx "$ARCH"
-        # dyld loads every linked library at startup, so this also checks
-        # the bundled libraries resolve (under Rosetta for x86_64).
-        mv "$GTK_PREFIX" "$GTK_PREFIX.hidden"
-        arch "-$ARCH" "$app/Contents/MacOS/lan-mouse" --version
-        mv "$GTK_PREFIX.hidden" "$GTK_PREFIX"
+        exe="$BUNDLE/Lan Mouse.app/Contents/MacOS/lan-mouse"
+        lipo -archs "$exe" | grep -qx "$ARCH"
+        arch "-$ARCH" "$exe" --version
     - name: Zip bundle
       run: |
         cd "$BUNDLE"
