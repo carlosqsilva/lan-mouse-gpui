@@ -37,7 +37,10 @@ use tokio_util::sync::CancellationToken;
 
 use futures_core::Stream;
 
-use input_event::Event;
+use input_event::{
+    Event,
+    geometry::{Display, EdgePoint, edge_fraction, edge_point},
+};
 
 use crate::{CaptureEvent, WindowIdentifier};
 
@@ -80,9 +83,37 @@ pub struct LibeiInputCapture {
     capture_task: JoinHandle<Result<(), CaptureError>>,
     event_rx: Receiver<(Position, CaptureEvent)>,
     notify_capture: Sender<LibeiNotifyEvent>,
-    notify_release: Arc<Notify>,
+    notify_release: Arc<Release>,
     cancellation_token: CancellationToken,
     terminated: bool,
+}
+
+/// request to release the capture
+#[derive(Default)]
+struct Release {
+    notify: Notify,
+    /// where to place the cursor
+    target: Mutex<Option<EdgePoint>>,
+}
+
+impl Release {
+    fn request(&self, target: Option<EdgePoint>) {
+        *self.target.lock().unwrap() = target;
+        self.notify.notify_waiters();
+    }
+
+    fn take_target(&self) -> Option<EdgePoint> {
+        self.target.lock().unwrap().take()
+    }
+}
+
+fn to_display(r: &Region) -> Display {
+    Display {
+        x: r.x_offset(),
+        y: r.y_offset(),
+        width: r.width(),
+        height: r.height(),
+    }
 }
 
 /// returns (start pos, end pos), inclusive
@@ -151,7 +182,7 @@ async fn update_barriers(
     session: &Session<InputCapture>,
     active_clients: &[Position],
     next_barrier_id: &mut NonZeroU32,
-) -> Result<(Vec<ICBarrier>, HashMap<BarrierID, Position>), ashpd::Error> {
+) -> Result<(Vec<ICBarrier>, HashMap<BarrierID, Position>, Vec<Display>), ashpd::Error> {
     let zones = input_capture
         .zones(session, Default::default())
         .await?
@@ -173,7 +204,8 @@ async fn update_barriers(
         .await?;
     let response = response.response()?;
     log::debug!("{response:?}");
-    Ok((barriers, id_map))
+    let displays = zones.regions().iter().map(to_display).collect();
+    Ok((barriers, id_map, displays))
 }
 
 async fn create_session(
@@ -243,7 +275,7 @@ impl LibeiInputCapture {
 
         let (event_tx, event_rx) = mpsc::channel(1);
         let (notify_capture, notify_rx) = mpsc::channel(1);
-        let notify_release = Arc::new(Notify::new());
+        let notify_release = Arc::new(Release::default());
 
         let cancellation_token = CancellationToken::new();
 
@@ -274,7 +306,7 @@ impl LibeiInputCapture {
 async fn do_capture(
     input_capture: InputCapture,
     mut capture_event: Receiver<LibeiNotifyEvent>,
-    notify_release: Arc<Notify>,
+    notify_release: Arc<Release>,
     session: Option<(Session<InputCapture>, BitFlags<Capabilities>)>,
     event_tx: Sender<(Position, CaptureEvent)>,
     cancellation_token: CancellationToken,
@@ -379,7 +411,7 @@ async fn do_capture_session(
     event_tx: &Sender<(Position, CaptureEvent)>,
     active_clients: &[Position],
     next_barrier_id: &mut NonZeroU32,
-    notify_release: &Notify,
+    notify_release: &Release,
     cancel: (CancellationToken, CancellationToken),
 ) -> Result<(), CaptureError> {
     let (cancel_session, cancel_update) = cancel;
@@ -390,7 +422,7 @@ async fn do_capture_session(
     let (context, _conn, ei_event_stream) = connect_to_eis(input_capture, session).await?;
 
     // set barriers
-    let (barriers, pos_for_barrier_id) =
+    let (barriers, pos_for_barrier_id, displays) =
         update_barriers(input_capture, session, active_clients, next_barrier_id).await?;
 
     log::debug!("enabling session");
@@ -437,10 +469,15 @@ async fn do_capture_session(
                     current_pos.replace(Some(pos));
 
                     // client entered => send event
-                    event_tx.send((pos, CaptureEvent::Begin)).await.expect("no channel");
+                    let fraction = activated
+                        .cursor_position()
+                        .and_then(|(x, y)| edge_fraction(&displays, pos, (x as f64, y as f64)));
+                    // discard the target of a request that came too late
+                    notify_release.take_target();
+                    event_tx.send((pos, CaptureEvent::Begin { fraction })).await.expect("no channel");
 
                     tokio::select! {
-                        _ = notify_release.notified() => { /* capture release */
+                        _ = notify_release.notify.notified() => { /* capture release */
                             log::debug!("release session requested");
                         },
                         _ = release_session.notified() => { /* release session */
@@ -453,10 +490,13 @@ async fn do_capture_session(
                         },
                     }
 
-                    release_capture(input_capture, session, activated, pos).await?;
+                    let target = notify_release
+                        .take_target()
+                        .and_then(|target| edge_point(&displays, target));
+                    release_capture(input_capture, session, activated, pos, target).await?;
 
                 }
-                _ = notify_release.notified() => { /* capture release -> we are not capturing anyway, so ignore */
+                _ = notify_release.notify.notified() => { /* capture release -> we are not capturing anyway, so ignore */
                     log::debug!("release session requested");
                 },
                 _ = release_session.notified() => { /* release session */
@@ -497,6 +537,7 @@ async fn release_capture(
     session: &Session<InputCapture>,
     activated: Activated,
     current_pos: Position,
+    target: Option<(f64, f64)>,
 ) -> Result<(), CaptureError> {
     if let Some(activation_id) = activated.activation_id() {
         log::debug!("releasing input capture {activation_id}");
@@ -513,7 +554,7 @@ async fn release_capture(
         Position::Bottom => (0., -1.),
     };
     // release 1px to the right of the entered zone
-    let cursor_position = (x as f64 + dx, y as f64 + dy);
+    let cursor_position = target.unwrap_or((x as f64 + dx, y as f64 + dy));
     let release_options = ReleaseOptions::default()
         .set_activation_id(activated.activation_id())
         .set_cursor_position(Some(cursor_position));
@@ -645,8 +686,8 @@ impl LanMouseInputCapture for LibeiInputCapture {
         Ok(())
     }
 
-    async fn release(&mut self) -> Result<(), CaptureError> {
-        self.notify_release.notify_waiters();
+    async fn release(&mut self, target: Option<EdgePoint>) -> Result<(), CaptureError> {
+        self.notify_release.request(target);
         Ok(())
     }
 

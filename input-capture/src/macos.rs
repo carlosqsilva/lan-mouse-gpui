@@ -1,4 +1,6 @@
-use super::{Capture, CaptureError, CaptureEvent, Position, error::MacosCaptureCreationError};
+use super::{
+    Capture, CaptureError, CaptureEvent, EdgePoint, Position, error::MacosCaptureCreationError,
+};
 use async_trait::async_trait;
 use bitflags::bitflags;
 use core_foundation::{
@@ -20,6 +22,7 @@ use core_graphics::{
 use futures_core::Stream;
 use input_event::{
     BTN_BACK, BTN_FORWARD, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, Event, KeyboardEvent, PointerEvent,
+    geometry::{Display, edge_fraction, edge_point},
 };
 use keycode::{KeyMap, KeyMapping};
 use libc::c_void;
@@ -68,13 +71,15 @@ struct InputCaptureState {
     enter_position: Option<CGPoint>,
     /// bounds of the input capture area
     bounds: Bounds,
+    /// geometry of the active displays
+    displays: Vec<Display>,
     /// current state of modifier keys
     modifier_state: XMods,
 }
 
 #[derive(Debug)]
 enum ProducerEvent {
-    Release,
+    Release(Option<EdgePoint>),
     Create(Position),
     Destroy(Position),
     Grab(Position),
@@ -89,6 +94,7 @@ impl InputCaptureState {
             current_pos: None,
             enter_position: None,
             bounds: Bounds::default(),
+            displays: vec![],
             modifier_state: Default::default(),
         };
         res.update_bounds()?;
@@ -128,6 +134,16 @@ impl InputCaptureState {
     fn update_bounds(&mut self) -> Result<(), MacosCaptureCreationError> {
         let active_ids =
             CGDisplay::active_displays().map_err(MacosCaptureCreationError::ActiveDisplays)?;
+        self.displays = active_ids
+            .iter()
+            .map(|d| CGDisplay::new(*d).bounds())
+            .map(|bounds| Display {
+                x: bounds.origin.x.round() as i32,
+                y: bounds.origin.y.round() as i32,
+                width: bounds.size.width.round() as u32,
+                height: bounds.size.height.round() as u32,
+            })
+            .collect();
         // start from scratch, otherwise the bounds never shrink again
         // after a display was removed
         if let Some(bounds) = Bounds::enclosing(active_ids.iter().map(|d| {
@@ -182,8 +198,13 @@ impl InputCaptureState {
     ) -> Result<(), CaptureError> {
         log::debug!("handling event: {producer_event:?}");
         match producer_event {
-            ProducerEvent::Release => {
+            ProducerEvent::Release(target) => {
                 if self.current_pos.is_some() {
+                    // not captured => the cursor belongs to the user
+                    if let Some((x, y)) = target.and_then(|t| edge_point(&self.displays, t)) {
+                        CGDisplay::warp_mouse_cursor_position(CGPoint::new(x, y))
+                            .unwrap_or_else(|e| log::warn!("{}", CaptureError::WarpCursor(e)));
+                    }
                     self.show_cursor()?;
                     self.current_pos = None;
                 }
@@ -562,7 +583,9 @@ fn create_event_tap<'a>(
                 state
                     .start_capture(cg_ev, new_pos)
                     .unwrap_or_else(|e| log::warn!("{e}"));
-                res_events.push(CaptureEvent::Begin);
+                let location = cg_ev.location();
+                let fraction = edge_fraction(&state.displays, new_pos, (location.x, location.y));
+                res_events.push(CaptureEvent::Begin { fraction });
                 notify_tx
                     .blocking_send(ProducerEvent::Grab(new_pos))
                     .expect("Failed to send notification");
@@ -812,11 +835,11 @@ impl Capture for MacOSInputCapture {
         Ok(())
     }
 
-    async fn release(&mut self) -> Result<(), CaptureError> {
+    async fn release(&mut self, target: Option<EdgePoint>) -> Result<(), CaptureError> {
         let notify_tx = self.notify_tx.clone();
         tokio::task::spawn_local(async move {
             log::debug!("notifying Release");
-            let _ = notify_tx.send(ProducerEvent::Release).await;
+            let _ = notify_tx.send(ProducerEvent::Release(target)).await;
         });
         Ok(())
     }

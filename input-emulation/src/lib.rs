@@ -5,7 +5,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use input_event::{Event, KeyboardEvent};
+use input_event::{
+    Event, KeyboardEvent,
+    geometry::{Display as DisplayGeometry, EdgePoint},
+};
 
 pub use self::error::{EmulationCreationError, EmulationError, InputEmulationError};
 
@@ -125,6 +128,17 @@ impl InputEmulation {
         }
     }
 
+    /// Place the cursor at the edge of the screen where a client entered.
+    /// Does nothing if the display geometry is unknown.
+    pub async fn enter(&mut self, point: EdgePoint) -> Result<(), EmulationError> {
+        self.emulation.enter(point).await
+    }
+
+    /// geometry of the displays of this device, empty if unknown
+    pub fn displays(&self) -> Vec<DisplayGeometry> {
+        self.emulation.displays()
+    }
+
     pub async fn create(&mut self, handle: EmulationHandle) -> bool {
         if self.handles.insert(handle) {
             self.pressed_keys.insert(handle, HashSet::new());
@@ -206,6 +220,10 @@ trait Emulation: Send {
         event: Event,
         handle: EmulationHandle,
     ) -> Result<(), EmulationError>;
+    /// see [`InputEmulation::enter`]
+    async fn enter(&mut self, point: EdgePoint) -> Result<(), EmulationError>;
+    /// see [`InputEmulation::displays`]
+    fn displays(&self) -> Vec<DisplayGeometry>;
     async fn create(&mut self, handle: EmulationHandle);
     async fn destroy(&mut self, handle: EmulationHandle);
     async fn terminate(&mut self);

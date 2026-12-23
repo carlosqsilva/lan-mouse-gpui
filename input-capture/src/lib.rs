@@ -13,7 +13,7 @@ use futures_core::Stream;
 use input_event::{Event, KeyboardEvent, scancode};
 
 pub use error::{CaptureCreationError, CaptureError, InputCaptureError};
-pub use input_event::geometry::Position;
+pub use input_event::geometry::{EdgePoint, Position};
 
 pub mod error;
 
@@ -31,7 +31,11 @@ pub type CaptureHandle = u64;
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum CaptureEvent {
     /// capture on this capture handle is now active
-    Begin,
+    Begin {
+        /// where the cursor crossed the edge, see [`EdgePoint::fraction`].
+        /// `None` if the display geometry is unknown
+        fraction: Option<f64>,
+    },
     /// input event coming from capture handle
     Input(Event),
 }
@@ -39,7 +43,7 @@ pub enum CaptureEvent {
 impl Display for CaptureEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CaptureEvent::Begin => write!(f, "begin capture"),
+            CaptureEvent::Begin { .. } => write!(f, "begin capture"),
             CaptureEvent::Input(e) => write!(f, "{e}"),
         }
     }
@@ -124,10 +128,11 @@ impl InputCapture {
         Ok(())
     }
 
-    /// release mouse
-    pub async fn release(&mut self) -> Result<(), CaptureError> {
+    /// Release mouse. The cursor appears at `target` if it is given and the
+    /// display geometry is known, otherwise where the capture began.
+    pub async fn release(&mut self, target: Option<EdgePoint>) -> Result<(), CaptureError> {
         self.pressed_keys.clear();
-        self.capture.release().await
+        self.capture.release(target).await
     }
 
     /// Drain and return every key the capture has forwarded as
@@ -246,8 +251,8 @@ trait Capture: Stream<Item = Result<(Position, CaptureEvent), CaptureError>> + U
     /// destroy the client with the given id, if it exists
     async fn destroy(&mut self, pos: Position) -> Result<(), CaptureError>;
 
-    /// release mouse
-    async fn release(&mut self) -> Result<(), CaptureError>;
+    /// release mouse, see [`InputCapture::release`]
+    async fn release(&mut self, target: Option<EdgePoint>) -> Result<(), CaptureError>;
 
     /// destroy the input capture
     async fn terminate(&mut self) -> Result<(), CaptureError>;

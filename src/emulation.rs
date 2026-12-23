@@ -2,7 +2,10 @@ use crate::config::local_commit;
 use crate::listen::{LanMouseListener, ListenEvent, ListenerCreationError};
 use futures::StreamExt;
 use input_emulation::{EmulationHandle, InputEmulation, InputEmulationError, WindowIdentifier};
-use input_event::Event;
+use input_event::{
+    Event,
+    geometry::{self, EdgePoint},
+};
 use lan_mouse_proto::{Position, ProtoEvent};
 use local_channel::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -53,8 +56,8 @@ pub(crate) enum EmulationEvent {
     EmulationDisabled,
     /// emulation was enabled
     EmulationEnabled,
-    /// capture should be released
-    ReleaseNotify,
+    /// capture should be released, with the cursor placed at the given point
+    ReleaseNotify(Option<EdgePoint>),
     /// peer sent us a Hello with its build commit hash. Used to
     /// populate `client_manager.peer_commit` from the listen side
     /// too — without this, peer-version visibility silently fails
@@ -70,7 +73,8 @@ pub(crate) enum EmulationEvent {
 
 enum EmulationRequest {
     Reenable,
-    Release(SocketAddr),
+    /// the capture zone of this connection was entered at the given fraction
+    Release(SocketAddr, Option<f64>),
     ChangePort(u16),
     DisconnectUnauthorized,
     Terminate,
@@ -100,9 +104,9 @@ impl Emulation {
         }
     }
 
-    pub(crate) fn send_leave_event(&self, addr: SocketAddr) {
+    pub(crate) fn send_leave_event(&self, addr: SocketAddr, fraction: Option<f64>) {
         self.request_tx
-            .send(EmulationRequest::Release(addr))
+            .send(EmulationRequest::Release(addr, fraction))
             .expect("channel closed");
     }
 
@@ -163,10 +167,19 @@ impl ListenTask {
                             ProtoEvent::Enter(pos) => {
                                 if let Some(fingerprint) = self.listener.get_certificate_fingerprint(addr).await {
                                     log::info!("releasing capture: {addr} entered this device");
-                                    self.event_tx.send(EmulationEvent::ReleaseNotify).expect("channel closed");
+                                    self.event_tx.send(EmulationEvent::ReleaseNotify(None)).expect("channel closed");
                                     self.listener.reply(addr, ProtoEvent::Ack(0)).await;
                                     self.event_tx.send(EmulationEvent::Entered{addr, pos: to_ipc_pos(pos), fingerprint}).expect("channel closed");
                                 }
+                            }
+                            // followed by `Enter`
+                            ProtoEvent::EnterAt { pos, fraction } => {
+                                let point = EdgePoint { pos: to_edge_pos(pos), fraction };
+                                // If this device is still capturing, the cursor is placed
+                                // by releasing it. That could happen after placing it here,
+                                // so both have to use the same point.
+                                self.event_tx.send(EmulationEvent::ReleaseNotify(Some(point))).expect("channel closed");
+                                self.emulation_proxy.enter(point);
                             }
                             ProtoEvent::Leave(_) => {
                                 self.emulation_proxy.remove(addr);
@@ -217,7 +230,12 @@ impl ListenTask {
                     // reenable emulation
                     EmulationRequest::Reenable => self.emulation_proxy.reenable(),
                     // notify the other end that we hit a barrier (should release capture)
-                    EmulationRequest::Release(addr) => self.listener.reply(addr, ProtoEvent::Leave(0)).await,
+                    EmulationRequest::Release(addr, fraction) => {
+                        if let Some(fraction) = fraction {
+                            self.listener.reply(addr, ProtoEvent::LeaveAt { fraction }).await;
+                        }
+                        self.listener.reply(addr, ProtoEvent::Leave(0)).await;
+                    }
                     EmulationRequest::ChangePort(port) => {
                         self.listener.request_port_change(port);
                         let result = self.listener.port_changed().await;
@@ -257,6 +275,8 @@ pub(crate) struct EmulationProxy {
 
 enum ProxyRequest {
     Input(Event, SocketAddr),
+    /// place the cursor
+    Enter(EdgePoint),
     Remove(SocketAddr),
     Terminate,
     Reenable,
@@ -308,6 +328,14 @@ impl EmulationProxy {
         if self.emulation_active.get() {
             self.request_tx
                 .send(ProxyRequest::Input(event, addr))
+                .expect("channel closed");
+        }
+    }
+
+    fn enter(&self, point: EdgePoint) {
+        if self.emulation_active.get() {
+            self.request_tx
+                .send(ProxyRequest::Enter(point))
                 .expect("channel closed");
         }
     }
@@ -366,6 +394,7 @@ impl EmulationTask {
                     ProxyRequest::Reenable => break,
                     ProxyRequest::Terminate => return,
                     ProxyRequest::Input(..) => { /* emulation inactive => ignore */ }
+                    ProxyRequest::Enter(..) => { /* emulation inactive => ignore */ }
                     ProxyRequest::Remove(..) => { /* emulation inactive => ignore */ }
                 }
             }
@@ -432,6 +461,7 @@ impl EmulationTask {
                         };
                         emulation.consume(event, handle).await?;
                     },
+                    ProxyRequest::Enter(point) => emulation.enter(point).await?,
                     ProxyRequest::Remove(addr) => {
                         if let Some(handle) = self.handles.remove(&addr) {
                             emulation.destroy(handle).await;
@@ -454,11 +484,21 @@ fn to_ipc_pos(pos: Position) -> lan_mouse_ipc::Position {
     }
 }
 
+fn to_edge_pos(pos: Position) -> geometry::Position {
+    match pos {
+        Position::Left => geometry::Position::Left,
+        Position::Right => geometry::Position::Right,
+        Position::Top => geometry::Position::Top,
+        Position::Bottom => geometry::Position::Bottom,
+    }
+}
+
 async fn wait_for_termination(rx: &mut Receiver<ProxyRequest>) {
     loop {
         match rx.recv().await.expect("channel closed") {
             ProxyRequest::Terminate => return,
             ProxyRequest::Input(_, _) => continue,
+            ProxyRequest::Enter(_) => continue,
             ProxyRequest::Remove(_) => continue,
             ProxyRequest::Reenable => continue,
         }

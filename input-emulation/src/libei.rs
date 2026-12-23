@@ -19,21 +19,32 @@ use async_trait::async_trait;
 
 use reis::{
     ei::{
-        self, Button, Keyboard, Pointer, Scroll, button::ButtonState, handshake::ContextType,
-        keyboard::KeyState,
+        self, Button, Keyboard, Pointer, PointerAbsolute, Scroll, button::ButtonState,
+        handshake::ContextType, keyboard::KeyState,
     },
     event::{self, Connection, DeviceCapability, DeviceEvent, EiEvent, SeatEvent},
     tokio::EiConvertEventStream,
 };
 
-use input_event::{Event, KeyboardEvent, PointerEvent};
+use input_event::{
+    Event, KeyboardEvent, PointerEvent,
+    geometry::{Display, EdgePoint, edge_point},
+};
 
 use crate::{WindowIdentifier, error::EmulationError};
 
 use super::{Emulation, EmulationHandle, error::LibeiEmulationCreationError};
 
+/// used to place the cursor, its regions are the displays
+struct AbsolutePointer {
+    device: ei::Device,
+    pointer: PointerAbsolute,
+    displays: Vec<Display>,
+}
+
 #[derive(Clone, Default)]
 struct Devices {
+    absolute: Arc<RwLock<Option<AbsolutePointer>>>,
     pointer: Arc<RwLock<Option<(ei::Device, ei::Pointer)>>>,
     scroll: Arc<RwLock<Option<(ei::Device, ei::Scroll)>>>,
     button: Arc<RwLock<Option<(ei::Device, ei::Button)>>>,
@@ -259,6 +270,37 @@ impl Emulation for LibeiEmulation {
         Ok(())
     }
 
+    async fn enter(&mut self, point: EdgePoint) -> Result<(), EmulationError> {
+        {
+            let absolute = self.devices.absolute.read().unwrap();
+            let Some(absolute) = absolute.as_ref() else {
+                return Ok(());
+            };
+            let Some((x, y)) = edge_point(&absolute.displays, point) else {
+                return Ok(());
+            };
+            log::debug!("placing cursor at ({x}, {y})");
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_micros() as u64;
+            absolute.pointer.motion_absolute(x as f32, y as f32);
+            absolute.device.frame(self.conn.serial(), now);
+        }
+        self.context
+            .flush()
+            .map_err(|e| io::Error::new(e.kind(), e))?;
+        Ok(())
+    }
+
+    fn displays(&self) -> Vec<Display> {
+        let absolute = self.devices.absolute.read().unwrap();
+        absolute
+            .as_ref()
+            .map(|a| a.displays.clone())
+            .unwrap_or_default()
+    }
+
     async fn create(&mut self, _: EmulationHandle) {}
     async fn destroy(&mut self, _: EmulationHandle) {}
 
@@ -325,6 +367,24 @@ async fn ei_event_handler(
                         .unwrap()
                         .replace((device.device().clone(), pointer));
                 }
+                if let Some(pointer) = e.device().interface::<PointerAbsolute>() {
+                    let displays: Vec<_> = device
+                        .regions()
+                        .iter()
+                        .map(|r| Display {
+                            x: r.x as i32,
+                            y: r.y as i32,
+                            width: r.width,
+                            height: r.height,
+                        })
+                        .collect();
+                    log::debug!("displays: {displays:?}");
+                    devices.absolute.write().unwrap().replace(AbsolutePointer {
+                        device: device.device().clone(),
+                        pointer,
+                        displays,
+                    });
+                }
                 if let Some(keyboard) = e.device().interface::<Keyboard>() {
                     devices
                         .keyboard
@@ -349,6 +409,14 @@ async fn ei_event_handler(
             }
             EiEvent::DeviceRemoved(e) => {
                 log::debug!("device removed: {:?}", e.device().device_type());
+                // its replacement may already have been added
+                let mut absolute = devices.absolute.write().unwrap();
+                if absolute
+                    .as_ref()
+                    .is_some_and(|a| a.device == *e.device().device())
+                {
+                    absolute.take();
+                }
             }
             EiEvent::DevicePaused(e) => {
                 log::debug!("device paused: {:?}", e.device().device_type());
