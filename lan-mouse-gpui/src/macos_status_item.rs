@@ -12,16 +12,12 @@ use std::{
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
+use crate::StatusItemEvent;
+
 type Id = *mut c_void;
 type Class = *mut c_void;
 type Sel = *mut c_void;
 type Bool = i8;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatusItemEvent {
-    Open,
-    Quit,
-}
 
 struct StatusItem {
     events: UnboundedSender<StatusItemEvent>,

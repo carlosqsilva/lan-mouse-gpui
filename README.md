@@ -197,6 +197,9 @@ sudo dnf install gcc gcc-c++ pkgconf fontconfig-devel libxkbcommon-devel
 
 By default the graphical frontend will open when running `lan-mouse`.
 
+Closing the window keeps Lan Mouse running in the background. Reopen the window or quit from the menu bar (MacOS) or the system tray (Linux).
+Without a system tray, closing the window quits.
+
 To connect a device you want to control, simply click the `Add` button and enter the hostname
 of the device.
 

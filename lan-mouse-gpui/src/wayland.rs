@@ -17,7 +17,7 @@ pub async fn export_window(window: AnyWindowHandle, cx: &mut AsyncApp) -> Option
     let identifier = ashpd::WindowIdentifier::from_raw_handle(&surface, Some(&display)).await?;
     let handle = identifier.to_string().strip_prefix("wayland:")?.to_owned();
     // Dropping it would end the export. The compositor does that once the
-    // window is closed, which on Linux also ends this process.
+    // window is closed.
     std::mem::forget(identifier);
     Some(WindowIdentifier::Wayland(handle))
 }

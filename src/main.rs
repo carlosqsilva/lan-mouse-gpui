@@ -70,9 +70,7 @@ fn run() -> Result<(), LanMouseError> {
             //  run a frontend
             #[cfg(feature = "gpui")]
             {
-                let mut service = OwnedService::default();
-                service.start()?;
-                lan_mouse_gpui::run(service);
+                lan_mouse_gpui::run(OwnedService::default())?;
             }
             #[cfg(not(feature = "gpui"))]
             {
@@ -173,12 +171,24 @@ fn stop_service(mut service: process::Child) -> Result<(), io::Error> {
 
 #[cfg(feature = "gpui")]
 fn start_service() -> Result<process::Child, io::Error> {
-    let child = process::Command::new(std::env::current_exe()?)
+    let mut command = process::Command::new(std::env::current_exe()?);
+    command
         .args(std::env::args().skip(1))
         .arg("--wait-for-window")
-        .arg("daemon")
-        .spawn()?;
-    Ok(child)
+        .arg("daemon");
+    // Also stops it if the frontend is killed: without a window and tray icon,
+    // nobody would notice that it is still running.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| {
+            match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT as libc::c_ulong) {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        });
+    }
+    command.spawn()
 }
 
 async fn run_service(config: Config) -> Result<(), ServiceError> {
