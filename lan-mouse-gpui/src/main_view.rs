@@ -98,6 +98,7 @@ impl Render for MainView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let daemon = self.daemon.read(cx);
         let connected = daemon.is_connected();
+        let starting = daemon.starting && !connected;
         let capture_disabled = daemon.capture == Some(Status::Disabled);
         let emulation_disabled = daemon.emulation == Some(Status::Disabled);
         let has_requests = !daemon.requests.is_empty();
@@ -115,6 +116,9 @@ impl Render for MainView {
             .p_4()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground);
+        if starting {
+            return root.child(hint("Starting…"));
+        }
         if !connected {
             return root.child(Alert::warning(
                 "not-running",

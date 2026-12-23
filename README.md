@@ -163,6 +163,12 @@ E.g. the following command produces an executable without the GTK frontend:
 ```sh
 cargo build --no-default-features --features libei_capture,libei_emulation
 ```
+
+There is also a new frontend based on [GPUI](https://www.gpui.rs), which is meant to replace the GTK one and does not need GTK or libadwaita:
+```sh
+cargo build --no-default-features --features gpui,libei_capture,libei_emulation
+```
+It does not handle the MacOS accessibility permission yet.
 For a detailed list of available features, checkout the [Cargo.toml](./Cargo.toml)
 </details>
 

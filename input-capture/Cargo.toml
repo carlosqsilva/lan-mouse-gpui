@@ -29,9 +29,11 @@ tokio-util = "0.7.11"
 
 
 [target.'cfg(all(unix, not(target_os="macos")))'.dependencies]
+# not `tokio`: ashpd allows only one runtime and gpui needs `async-io`,
+# which runs in its own thread and therefore works with tokio as well
 ashpd = { version = "0.13.9", default-features = false, features = [
     "input_capture",
-    "tokio",
+    "async-io",
 ], optional = true }
 reis = { version = "0.7.0", features = ["tokio"], optional = true }
 

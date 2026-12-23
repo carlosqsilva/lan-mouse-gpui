@@ -4,10 +4,7 @@ description = "GPUI frontend for lan-mouse"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-publish = false
-
-# Standalone until it replaces the GTK frontend: keeps GPUI out of the main lockfile.
-[workspace]
+repository = "https://github.com/feschber/lan-mouse"
 
 [dependencies]
 # Wayland is always enabled on Linux; leaving out `x11` drops the X11 backend.
@@ -16,7 +13,6 @@ gpui-kit = { version = "1.1.0", default-features = false, features = [
     "component",
     "assets",
 ] }
-env_logger = "0.11.3"
 futures = "0.3.28"
 lan-mouse-ipc = { path = "../lan-mouse-ipc", version = "0.4.0" }
 log = "0.4.20"

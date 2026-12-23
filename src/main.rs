@@ -8,10 +8,15 @@ use lan_mouse::{
     service::{Service, ServiceError},
 };
 use lan_mouse_cli::CliError;
-#[cfg(feature = "gtk")]
+#[cfg(all(feature = "gtk", not(feature = "gpui")))]
 use lan_mouse_gtk::GtkError;
 use lan_mouse_ipc::{IpcError, IpcListenerCreationError};
 use std::{future::Future, io, process};
+#[cfg(any(feature = "gtk", feature = "gpui"))]
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 use thiserror::Error;
 use tokio::task::LocalSet;
 
@@ -29,7 +34,7 @@ enum LanMouseError {
     Capture(#[from] InputCaptureError),
     #[error(transparent)]
     Emulation(#[from] InputEmulationError),
-    #[cfg(feature = "gtk")]
+    #[cfg(all(feature = "gtk", not(feature = "gpui")))]
     #[error(transparent)]
     Gtk(#[from] GtkError),
     #[error(transparent)]
@@ -38,7 +43,8 @@ enum LanMouseError {
 
 fn main() {
     // init logging
-    let env = Env::default().filter_or("LAN_MOUSE_LOG_LEVEL", "info");
+    // zbus logs every message of its handshake
+    let env = Env::default().filter_or("LAN_MOUSE_LOG_LEVEL", "info,zbus=warn,tracing=warn");
     env_logger::init_from_env(env);
 
     if let Err(e) = run() {
@@ -67,33 +73,20 @@ fn run() -> Result<(), LanMouseError> {
         None => {
             //  otherwise start the service as a child process and
             //  run a frontend
-            #[cfg(feature = "gtk")]
+            #[cfg(any(feature = "gtk", feature = "gpui"))]
             {
                 // Only spawn a new daemon if one isn't already running
-                let mut service = if lan_mouse_ipc::is_service_running() {
+                let service = if lan_mouse_ipc::is_service_running() {
                     log::info!("daemon already running, connecting to existing instance");
                     None
                 } else {
                     Some(start_service()?)
                 };
-                let res = lan_mouse_gtk::run(config::local_commit(), service.is_some());
-                if let Some(ref mut service) = service {
-                    #[cfg(unix)]
-                    {
-                        // on unix we give the service a chance to terminate gracefully
-                        let pid = service.id() as libc::pid_t;
-                        unsafe {
-                            libc::kill(pid, libc::SIGINT);
-                        }
-                        service.wait()?;
-                    }
-                    service.kill()?;
-                }
-                res?;
+                run_frontend(service)?;
             }
-            #[cfg(not(feature = "gtk"))]
+            #[cfg(not(any(feature = "gtk", feature = "gpui")))]
             {
-                // run daemon if gtk is diabled
+                // run daemon if there is no frontend
                 match run_async(run_service(config)) {
                     Err(LanMouseError::Service(ServiceError::IpcListen(
                         IpcListenerCreationError::AlreadyRunning,
@@ -122,7 +115,54 @@ where
     Ok(runtime.block_on(LocalSet::new().run_until(f))?)
 }
 
-#[cfg(feature = "gtk")]
+#[cfg(feature = "gpui")]
+fn run_frontend(service: Option<process::Child>) -> Result<(), LanMouseError> {
+    let service_spawned = service.is_some();
+    lan_mouse_gpui::run(service_spawned, move || {
+        if let Some(service) = service {
+            if let Err(e) = stop_service(service) {
+                log::error!("could not stop the service: {e}");
+            }
+        }
+    });
+    Ok(())
+}
+
+#[cfg(all(feature = "gtk", not(feature = "gpui")))]
+fn run_frontend(service: Option<process::Child>) -> Result<(), LanMouseError> {
+    let res = lan_mouse_gtk::run(config::local_commit(), service.is_some());
+    if let Some(service) = service {
+        stop_service(service)?;
+    }
+    Ok(res?)
+}
+
+/// gives the service a chance to terminate gracefully, e.g. to release pressed keys
+#[cfg(any(feature = "gtk", feature = "gpui"))]
+fn stop_service(mut service: process::Child) -> Result<(), io::Error> {
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    // must not signal a process that was already reaped, its pid may be reused
+    if service.try_wait()?.is_some() {
+        return Ok(());
+    }
+    unsafe {
+        libc::kill(service.id() as libc::pid_t, libc::SIGINT);
+    }
+    let start = Instant::now();
+    while start.elapsed() < TIMEOUT {
+        if service.try_wait()?.is_some() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    log::warn!("service did not terminate after {TIMEOUT:?}, killing it");
+    service.kill()?;
+    service.wait()?;
+    Ok(())
+}
+
+#[cfg(any(feature = "gtk", feature = "gpui"))]
 fn start_service() -> Result<process::Child, io::Error> {
     let child = process::Command::new(std::env::current_exe()?)
         .args(std::env::args().skip(1))

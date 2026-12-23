@@ -1,11 +1,13 @@
 //! GPUI frontend, meant to replace the GTK one.
 //!
-//! Connects to a running daemon.
+//! Talks to the daemon, which runs in its own process.
 
 mod access;
 mod client_row;
 mod daemon;
 #[cfg(target_os = "macos")]
+// some functions are only used by the self-test
+#[cfg_attr(not(feature = "driver"), allow(dead_code))]
 mod macos_status_item;
 mod main_view;
 
@@ -93,7 +95,7 @@ fn setup_status_item(cx: &mut App) {
 
 /// Closes the window, reopens it through the menu bar item and for a new
 /// request, and quits through the menu bar item.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "driver"))]
 fn self_test(cx: &mut App) {
     use macos_status_item::{StatusItemEvent, is_visible, perform_menu_action};
     use std::time::Duration;
@@ -131,16 +133,27 @@ fn self_test(cx: &mut App) {
     .detach();
 }
 
-fn main() {
-    env_logger::init_from_env(env_logger::Env::default().filter_or("LAN_MOUSE_LOG_LEVEL", "info"));
-
+/// Runs the frontend on the main thread until the user quits.
+///
+/// `service_spawned` indicates that the caller just spawned the service, which
+/// might not be listening yet. `on_quit` is called before the process exits: on
+/// macOS this function does not return.
+pub fn run(service_spawned: bool, on_quit: impl FnOnce() + 'static) {
     // The default quit mode keeps the app running without windows on macOS,
     // and quits with the last window on Linux.
     let app = application().with_assets(assets::Assets);
     app.on_reopen(show_main_window);
-    app.run(|cx| {
+    app.run(move |cx| {
         init(cx);
-        Daemon::init(cx);
+        Daemon::init(service_spawned, cx);
+        let mut on_quit = Some(on_quit);
+        cx.on_app_quit(move |_| {
+            if let Some(on_quit) = on_quit.take() {
+                on_quit();
+            }
+            async {}
+        })
+        .detach();
         cx.on_window_closed(|cx, _| {
             log::info!("window closed");
             cx.set_global(MainWindow::Closed);
@@ -155,9 +168,12 @@ fn main() {
         .detach();
         #[cfg(target_os = "macos")]
         setup_status_item(cx);
-        show_main_window(cx);
-        #[cfg(target_os = "macos")]
-        if std::env::args().any(|arg| arg == "--self-test") {
+        // e.g. for a login item that should only show up in the menu bar
+        if cfg!(not(target_os = "macos")) || std::env::var_os("LAN_MOUSE_HIDDEN").is_none() {
+            show_main_window(cx);
+        }
+        #[cfg(all(target_os = "macos", feature = "driver"))]
+        if std::env::var_os("LAN_MOUSE_SELF_TEST").is_some() {
             self_test(cx);
         }
     });

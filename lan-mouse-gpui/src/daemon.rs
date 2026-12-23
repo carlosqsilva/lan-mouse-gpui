@@ -17,6 +17,9 @@ use lan_mouse_ipc::{
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
+/// how long a daemon that was just spawned may take until it is reported as not running
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Any device in the network can ask, so limit how much it can fill the window.
 const MAX_REQUESTS: usize = 5;
 
@@ -34,6 +37,8 @@ enum Message {
 #[derive(Default)]
 pub struct Daemon {
     writer: Option<FrontendRequestWriter>,
+    /// the daemon was just spawned and is not expected to be connected yet
+    pub starting: bool,
     pub clients: BTreeMap<ClientHandle, (ClientConfig, ClientState)>,
     /// `None` until reported by the daemon
     pub capture: Option<Status>,
@@ -60,7 +65,7 @@ impl Global for GlobalDaemon {}
 
 impl Daemon {
     /// Connects in the background, and again whenever the connection is lost.
-    pub fn init(cx: &mut App) {
+    pub fn init(starting: bool, cx: &mut App) {
         let (tx, mut rx) = mpsc::unbounded();
         thread::spawn(move || run_connection(tx));
         let daemon = cx.new(|cx| {
@@ -75,7 +80,18 @@ impl Daemon {
                 }
             })
             .detach();
-            Self::default()
+            cx.spawn(async move |this: WeakEntity<Self>, cx| {
+                cx.background_executor().timer(START_TIMEOUT).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.starting = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+            Self {
+                starting,
+                ..Self::default()
+            }
         });
         cx.set_global(GlobalDaemon(daemon));
     }

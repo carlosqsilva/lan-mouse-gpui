@@ -1,0 +1,2 @@
+# errors of the desktop portals are larger than the default of 128 bytes
+large-error-threshold = 256
