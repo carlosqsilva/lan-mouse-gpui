@@ -161,7 +161,7 @@ impl Default for ClientConfig {
 
 pub type ClientHandle = u64;
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientState {
     /// events should be sent to and received from the client
     pub active: bool,
@@ -187,6 +187,8 @@ pub struct ClientState {
     /// that predates the Hello event. The frontend uses this to
     /// soft-warn on version mismatch.
     pub peer_commit: Option<[u8; 8]>,
+    /// why the last connection attempt failed, `None` once connected
+    pub connect_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

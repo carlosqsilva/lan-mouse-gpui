@@ -6,6 +6,7 @@ use std::{
 };
 
 use slab::Slab;
+use tokio::sync::Notify;
 
 use lan_mouse_ipc::{ClientConfig, ClientHandle, ClientState, Position};
 
@@ -14,6 +15,14 @@ use crate::config::ConfigClient;
 #[derive(Clone, Default)]
 pub struct ClientManager {
     clients: Rc<RefCell<Slab<(ClientConfig, ClientState)>>>,
+    changes: Rc<Changes>,
+}
+
+/// clients whose connection state changed since the last [`ClientManager::changed`]
+#[derive(Default)]
+struct Changes {
+    handles: RefCell<HashSet<ClientHandle>>,
+    notify: Notify,
 }
 
 impl ClientManager {
@@ -85,6 +94,7 @@ impl ClientManager {
         match clients.get_mut(handle as usize) {
             Some((_, s)) if s.active => {
                 s.active = false;
+                s.connect_error = None;
                 true
             }
             _ => false,
@@ -197,6 +207,7 @@ impl ClientManager {
         if c.hostname != hostname {
             c.hostname = hostname;
             s.active_addr = None;
+            s.connect_error = None;
             s.dns_ips.clear();
             drop(clients);
             self.update_ips(handle);
@@ -287,21 +298,38 @@ impl ClientManager {
     }
 
     pub(crate) fn set_active_addr(&self, handle: ClientHandle, addr: Option<SocketAddr>) {
-        if let Some((_, s)) = self.clients.borrow_mut().get_mut(handle as usize) {
-            s.active_addr = addr;
-        }
+        self.update_connection(handle, |s| s.active_addr = addr);
     }
 
     pub(crate) fn set_alive(&self, handle: ClientHandle, alive: bool) {
-        if let Some((_, s)) = self.clients.borrow_mut().get_mut(handle as usize) {
-            s.alive = alive;
-        }
+        self.update_connection(handle, |s| s.alive = alive);
     }
 
     pub(crate) fn set_peer_commit(&self, handle: ClientHandle, commit: Option<[u8; 8]>) {
+        self.update_connection(handle, |s| s.peer_commit = commit);
+    }
+
+    pub(crate) fn set_connect_error(&self, handle: ClientHandle, error: Option<String>) {
+        self.update_connection(handle, |s| s.connect_error = error);
+    }
+
+    /// The connection tasks have no access to the frontends, so changes they make
+    /// are reported through [`ClientManager::changed`].
+    fn update_connection(&self, handle: ClientHandle, update: impl FnOnce(&mut ClientState)) {
         if let Some((_, s)) = self.clients.borrow_mut().get_mut(handle as usize) {
-            s.peer_commit = commit;
+            let before = s.clone();
+            update(s);
+            if *s != before {
+                self.changes.handles.borrow_mut().insert(handle);
+                self.changes.notify.notify_one();
+            }
         }
+    }
+
+    /// waits until the connection state of at least one client changed
+    pub(crate) async fn changed(&self) -> HashSet<ClientHandle> {
+        self.changes.notify.notified().await;
+        self.changes.handles.take()
     }
 
     pub(crate) fn active_addr(&self, handle: ClientHandle) -> Option<SocketAddr> {
@@ -331,5 +359,39 @@ impl ClientManager {
             .borrow()
             .get(handle as usize)
             .map(|(_, s)| s.ips.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::FutureExt;
+
+    #[test]
+    fn connection_changes_are_reported_once() {
+        let clients = ClientManager::default();
+        let handle = clients.add_client();
+        assert_eq!(clients.changed().now_or_never(), None);
+
+        clients.set_alive(handle, true);
+        clients.set_connect_error(handle, Some("timed out".into()));
+        assert_eq!(
+            clients.changed().now_or_never(),
+            Some(HashSet::from([handle]))
+        );
+
+        // pongs repeat the same state twice a second
+        clients.set_alive(handle, true);
+        assert_eq!(clients.changed().now_or_never(), None);
+    }
+
+    #[test]
+    fn deactivating_clears_the_connection_error() {
+        let clients = ClientManager::default();
+        let handle = clients.add_client();
+        clients.activate_client(handle);
+        clients.set_connect_error(handle, Some("timed out".into()));
+        clients.deactivate_client(handle);
+        assert_eq!(clients.get_state(handle).unwrap().1.connect_error, None);
     }
 }

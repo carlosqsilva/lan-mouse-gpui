@@ -10,7 +10,7 @@ use std::{
     net::SocketAddr,
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use thiserror::Error;
 use tokio::{
@@ -35,13 +35,38 @@ pub(crate) enum LanMouseConnectionError {
     Webrtc(#[from] webrtc_util::Error),
     #[error("not connected")]
     NotConnected,
+    #[error("no IP address found for this device")]
+    NoAddress,
     #[error("emulation is disabled on the target device")]
     TargetEmulationDisabled,
-    #[error("Connection timed out")]
+    #[error("connection timed out")]
     Timeout,
 }
 
 const DEFAULT_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+
+const MIN_RETRY_DELAY: Duration = Duration::from_millis(500);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// Every mouse event at a screen edge asks for a connection. Without a delay an
+/// attempt that fails immediately is repeated hundreds of times per second.
+#[derive(Clone, Copy, Debug)]
+struct Retry {
+    delay: Duration,
+    at: Instant,
+}
+
+impl Retry {
+    fn after(previous: Option<Retry>, now: Instant) -> Self {
+        let delay = previous.map_or(MIN_RETRY_DELAY, |r| (r.delay * 2).min(MAX_RETRY_DELAY));
+        Self {
+            delay,
+            at: now + delay,
+        }
+    }
+}
+
+type Retries = Rc<RefCell<HashMap<ClientHandle, Retry>>>;
 
 async fn connect(
     addr: SocketAddr,
@@ -75,17 +100,19 @@ async fn connect_any(
     addrs: &[SocketAddr],
     cert: Certificate,
 ) -> Result<(Arc<dyn Conn + Send + Sync>, SocketAddr), LanMouseConnectionError> {
+    let mut error = LanMouseConnectionError::NoAddress;
     let mut joinset = JoinSet::new();
     for &addr in addrs {
         joinset.spawn_local(connect(addr, cert.clone()));
     }
     loop {
         match joinset.join_next().await {
-            None => return Err(LanMouseConnectionError::NotConnected),
+            None => return Err(error),
             Some(r) => match r.expect("join error") {
                 Ok(conn) => return Ok(conn),
                 Err((a, e)) => {
-                    log::warn!("failed to connect to {a}: `{e}`")
+                    log::warn!("failed to connect to {a}: `{e}`");
+                    error = e;
                 }
             },
         };
@@ -97,6 +124,7 @@ pub(crate) struct LanMouseConnection {
     client_manager: ClientManager,
     conns: Rc<Mutex<HashMap<SocketAddr, Arc<dyn Conn + Send + Sync>>>>,
     connecting: Rc<Mutex<HashSet<ClientHandle>>>,
+    retries: Retries,
     recv_rx: Receiver<(ClientHandle, ProtoEvent)>,
     recv_tx: Sender<(ClientHandle, ProtoEvent)>,
     ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
@@ -110,6 +138,7 @@ impl LanMouseConnection {
             client_manager,
             conns: Default::default(),
             connecting: Default::default(),
+            retries: Default::default(),
             recv_rx,
             recv_tx,
             ping_response: Default::default(),
@@ -148,6 +177,12 @@ impl LanMouseConnection {
             }
         }
 
+        // give up for now if the last attempt just failed
+        let retry = self.retries.borrow().get(&handle).copied();
+        if retry.is_some_and(|r| Instant::now() < r.at) {
+            return Err(LanMouseConnectionError::NotConnected);
+        }
+
         // check if we are already trying to connect
         let mut connecting = self.connecting.lock().await;
         if !connecting.contains(&handle) {
@@ -159,6 +194,7 @@ impl LanMouseConnection {
                 handle,
                 self.conns.clone(),
                 self.connecting.clone(),
+                self.retries.clone(),
                 self.recv_tx.clone(),
                 self.ping_response.clone(),
             ));
@@ -167,12 +203,14 @@ impl LanMouseConnection {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn connect_to_handle(
     client_manager: ClientManager,
     cert: Certificate,
     handle: ClientHandle,
     conns: Rc<Mutex<HashMap<SocketAddr, Arc<dyn Conn + Send + Sync>>>>,
     connecting: Rc<Mutex<HashSet<ClientHandle>>>,
+    retries: Retries,
     tx: Sender<(ClientHandle, ProtoEvent)>,
     ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
 ) -> Result<(), LanMouseConnectionError> {
@@ -189,11 +227,18 @@ async fn connect_to_handle(
         let (conn, addr) = match res {
             Ok(c) => c,
             Err(e) => {
+                let previous = retries.borrow().get(&handle).copied();
+                let retry = Retry::after(previous, Instant::now());
+                log::info!("client ({handle}) next attempt in {:?}", retry.delay);
+                retries.borrow_mut().insert(handle, retry);
+                client_manager.set_connect_error(handle, Some(e.to_string()));
                 connecting.lock().await.remove(&handle);
                 return Err(e);
             }
         };
         log::info!("client ({handle}) connected @ {addr}");
+        retries.borrow_mut().remove(&handle);
+        client_manager.set_connect_error(handle, None);
         client_manager.set_active_addr(handle, Some(addr));
         conns.lock().await.insert(addr, conn.clone());
         connecting.lock().await.remove(&handle);
@@ -307,4 +352,24 @@ async fn disconnect(
     client_manager.set_peer_commit(handle, None);
     let active: Vec<SocketAddr> = conns.lock().await.keys().copied().collect();
     log::info!("active connections: {active:?}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_delay_grows_up_to_the_maximum() {
+        let now = Instant::now();
+        let mut retry = None;
+        let delays: Vec<_> = (0..6)
+            .map(|_| {
+                let next = Retry::after(retry, now);
+                assert_eq!(next.at, now + next.delay);
+                retry = Some(next);
+                next.delay.as_millis()
+            })
+            .collect();
+        assert_eq!(delays, [500, 1000, 2000, 4000, 5000, 5000]);
+    }
 }

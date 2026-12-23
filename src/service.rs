@@ -215,6 +215,14 @@ impl Service {
                 event = self.emulation.event() => self.handle_emulation_event(event),
                 event = self.capture.event() => self.handle_capture_event(event),
                 event = self.resolver.event() => self.handle_resolver_event(event),
+                handles = self.client_manager.changed() => {
+                    for handle in handles {
+                        // skip clients that were removed in the meantime
+                        if self.client_manager.get_state(handle).is_some() {
+                            self.broadcast_client(handle);
+                        }
+                    }
+                }
                 _ = self.config.changed() => self.handle_config_change(),
                 r = signal::ctrl_c() => break r.expect("failed to wait for CTRL+C"),
             }
