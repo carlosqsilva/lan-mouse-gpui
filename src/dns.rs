@@ -112,7 +112,7 @@ impl DnsTask {
 }
 
 /// Resolve `hostname` via the operating system's full name-resolution
-/// stack (`getaddrinfo` on Unix, GetAddrInfoEx on Windows). This walks
+/// stack (`getaddrinfo`). This walks
 /// `/etc/nsswitch.conf` on Linux — picking up mDNS via Avahi, /etc/hosts,
 /// and DNS — and uses Bonjour for `.local` names on macOS. Pure-DNS
 /// resolvers like hickory miss all of those, which is why a Bonjour

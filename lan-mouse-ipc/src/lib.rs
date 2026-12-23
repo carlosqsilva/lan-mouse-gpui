@@ -333,9 +333,3 @@ pub fn is_service_running() -> bool {
     };
     std::os::unix::net::UnixStream::connect(socket_path).is_ok()
 }
-
-/// Check if a lan-mouse service is already running by probing the IPC socket.
-#[cfg(windows)]
-pub fn is_service_running() -> bool {
-    std::net::TcpStream::connect("127.0.0.1:5252").is_ok()
-}

@@ -51,12 +51,6 @@ pub(crate) fn default_path() -> Result<PathBuf, VarError> {
         format!("{xdg_config_home}/lan-mouse/")
     };
 
-    #[cfg(not(unix))]
-    let default_path = {
-        let app_data =
-            env::var("LOCALAPPDATA").unwrap_or(format!("{}/.config", env::var("USERPROFILE")?));
-        format!("{app_data}\\lan-mouse\\")
-    };
     Ok(PathBuf::from(default_path))
 }
 
@@ -146,9 +140,6 @@ pub enum CaptureBackend {
     #[cfg(x11_capture)]
     #[serde(rename = "x11")]
     X11,
-    #[cfg(windows)]
-    #[serde(rename = "windows")]
-    Windows,
     #[cfg(target_os = "macos")]
     #[serde(rename = "macos")]
     MacOs,
@@ -165,8 +156,6 @@ impl Display for CaptureBackend {
             CaptureBackend::LayerShell => write!(f, "layer-shell"),
             #[cfg(x11_capture)]
             CaptureBackend::X11 => write!(f, "X11"),
-            #[cfg(windows)]
-            CaptureBackend::Windows => write!(f, "windows"),
             #[cfg(target_os = "macos")]
             CaptureBackend::MacOs => write!(f, "MacOS"),
             CaptureBackend::Dummy => write!(f, "dummy"),
@@ -183,8 +172,6 @@ impl From<CaptureBackend> for input_capture::Backend {
             CaptureBackend::LayerShell => Self::LayerShell,
             #[cfg(x11_capture)]
             CaptureBackend::X11 => Self::X11,
-            #[cfg(windows)]
-            CaptureBackend::Windows => Self::Windows,
             #[cfg(target_os = "macos")]
             CaptureBackend::MacOs => Self::MacOs,
             CaptureBackend::Dummy => Self::Dummy,
@@ -206,9 +193,6 @@ pub enum EmulationBackend {
     #[cfg(x11_emulation)]
     #[serde(rename = "x11")]
     X11,
-    #[cfg(windows)]
-    #[serde(rename = "windows")]
-    Windows,
     #[cfg(target_os = "macos")]
     #[serde(rename = "macos")]
     MacOs,
@@ -227,8 +211,6 @@ impl From<EmulationBackend> for input_emulation::Backend {
             EmulationBackend::Xdp => Self::Xdp,
             #[cfg(x11_emulation)]
             EmulationBackend::X11 => Self::X11,
-            #[cfg(windows)]
-            EmulationBackend::Windows => Self::Windows,
             #[cfg(target_os = "macos")]
             EmulationBackend::MacOs => Self::MacOs,
             EmulationBackend::Dummy => Self::Dummy,
@@ -247,8 +229,6 @@ impl Display for EmulationBackend {
             EmulationBackend::Xdp => write!(f, "xdg-desktop-portal"),
             #[cfg(x11_emulation)]
             EmulationBackend::X11 => write!(f, "X11"),
-            #[cfg(windows)]
-            EmulationBackend::Windows => write!(f, "windows"),
             #[cfg(target_os = "macos")]
             EmulationBackend::MacOs => write!(f, "macos"),
             EmulationBackend::Dummy => write!(f, "dummy"),
@@ -348,17 +328,6 @@ pub enum ConfigError {
 
 const DEFAULT_RELEASE_KEYS: [scancode::Linux; 4] =
     [KeyLeftCtrl, KeyLeftShift, KeyLeftMeta, KeyLeftAlt];
-
-/// Name of the log file for the command we were started with, `None` for
-/// commands that do not keep running.
-#[cfg(windows)]
-pub(crate) fn log_name() -> Option<&'static str> {
-    match Args::try_parse().ok()?.command {
-        None => Some("gui"),
-        Some(Command::Daemon) => Some("daemon"),
-        Some(_) => None,
-    }
-}
 
 impl Config {
     pub fn new() -> Result<Self, ConfigError> {

@@ -25,9 +25,6 @@ mod macos;
 #[cfg(layer_shell)]
 mod layer_shell;
 
-#[cfg(windows)]
-mod windows;
-
 #[cfg(x11)]
 mod x11;
 
@@ -92,8 +89,6 @@ pub enum Backend {
     LayerShell,
     #[cfg(x11)]
     X11,
-    #[cfg(windows)]
-    Windows,
     #[cfg(target_os = "macos")]
     MacOs,
     Dummy,
@@ -108,8 +103,6 @@ impl Display for Backend {
             Backend::LayerShell => write!(f, "layer-shell"),
             #[cfg(x11)]
             Backend::X11 => write!(f, "X11"),
-            #[cfg(windows)]
-            Backend::Windows => write!(f, "windows"),
             #[cfg(target_os = "macos")]
             Backend::MacOs => write!(f, "MacOS"),
             Backend::Dummy => write!(f, "dummy"),
@@ -317,8 +310,6 @@ async fn create_backend(
         Backend::LayerShell => Ok(Box::new(layer_shell::LayerShellInputCapture::new()?)),
         #[cfg(x11)]
         Backend::X11 => Ok(Box::new(x11::X11InputCapture::new()?)),
-        #[cfg(windows)]
-        Backend::Windows => Ok(Box::new(windows::WindowsInputCapture::new())),
         #[cfg(target_os = "macos")]
         Backend::MacOs => Ok(Box::new(macos::MacOSInputCapture::new().await?)),
         Backend::Dummy => Ok(Box::new(dummy::DummyInputCapture::new())),
@@ -344,8 +335,6 @@ async fn create(
         Backend::LayerShell,
         #[cfg(x11)]
         Backend::X11,
-        #[cfg(windows)]
-        Backend::Windows,
         #[cfg(target_os = "macos")]
         Backend::MacOs,
     ] {

@@ -76,9 +76,6 @@ pub enum CaptureCreationError {
     #[cfg(x11)]
     #[error("error creating x11 capture backend: `{0}`")]
     X11(#[from] X11InputCaptureCreationError),
-    #[cfg(windows)]
-    #[error("error creating windows capture backend")]
-    Windows,
     #[cfg(target_os = "macos")]
     #[error("error creating macos capture backend: `{0}`")]
     MacOS(#[from] MacosCaptureCreationError),

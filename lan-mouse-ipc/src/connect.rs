@@ -9,21 +9,14 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 
-#[cfg(windows)]
-use std::net::TcpStream;
-
 pub struct FrontendEventReader {
     #[cfg(unix)]
     lines: Lines<BufReader<UnixStream>>,
-    #[cfg(windows)]
-    lines: Lines<BufReader<TcpStream>>,
 }
 
 pub struct FrontendRequestWriter {
     #[cfg(unix)]
     line_writer: LineWriter<UnixStream>,
-    #[cfg(windows)]
-    line_writer: LineWriter<TcpStream>,
 }
 
 impl FrontendEventReader {
@@ -52,8 +45,6 @@ pub fn try_connect() -> Result<(FrontendEventReader, FrontendRequestWriter), Con
         let socket_path = crate::default_socket_path()?;
         UnixStream::connect(&socket_path)?
     };
-    #[cfg(windows)]
-    let rx = TcpStream::connect("127.0.0.1:5252")?;
     make_connection(rx)
 }
 
@@ -75,19 +66,6 @@ fn make_connection(
     Ok((reader, writer))
 }
 
-#[cfg(windows)]
-fn make_connection(
-    rx: TcpStream,
-) -> Result<(FrontendEventReader, FrontendRequestWriter), ConnectionError> {
-    let tx = rx.try_clone()?;
-    let buf_reader = BufReader::new(rx);
-    let lines = buf_reader.lines();
-    let line_writer = LineWriter::new(tx);
-    let reader = FrontendEventReader { lines };
-    let writer = FrontendRequestWriter { line_writer };
-    Ok((reader, writer))
-}
-
 /// wait for the lan-mouse socket to come online
 #[cfg(unix)]
 fn wait_for_service() -> Result<UnixStream, ConnectionError> {
@@ -99,17 +77,6 @@ fn wait_for_service() -> Result<UnixStream, ConnectionError> {
         }
         // a signaling mechanism or inotify could be used to
         // improve this
-        thread::sleep(exponential_back_off(&mut duration));
-    }
-}
-
-#[cfg(windows)]
-fn wait_for_service() -> Result<TcpStream, ConnectionError> {
-    let mut duration = Duration::from_millis(10);
-    loop {
-        if let Ok(stream) = TcpStream::connect("127.0.0.1:5252") {
-            break Ok(stream);
-        }
         thread::sleep(exponential_back_off(&mut duration));
     }
 }

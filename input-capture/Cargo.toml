@@ -54,17 +54,6 @@ libc = "0.2.155"
 keycode = "1.0.0"
 bitflags = "2.6.0"
 
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.61.2", features = [
-    "Win32_System_LibraryLoader",
-    "Win32_System_Threading",
-    "Win32_Foundation",
-    "Win32_Graphics",
-    "Win32_Graphics_Gdi",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_WindowsAndMessaging",
-] }
-
 [features]
 default = ["layer_shell", "x11", "libei"]
 layer_shell = [

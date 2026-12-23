@@ -9,9 +9,6 @@ use input_event::{Event, KeyboardEvent};
 
 pub use self::error::{EmulationCreationError, EmulationError, InputEmulationError};
 
-#[cfg(windows)]
-mod windows;
-
 #[cfg(x11)]
 mod x11;
 
@@ -43,8 +40,6 @@ pub enum Backend {
     Xdp,
     #[cfg(x11)]
     X11,
-    #[cfg(windows)]
-    Windows,
     #[cfg(target_os = "macos")]
     MacOs,
     Dummy,
@@ -61,8 +56,6 @@ impl Display for Backend {
             Backend::Xdp => write!(f, "xdg-desktop-portal"),
             #[cfg(x11)]
             Backend::X11 => write!(f, "X11"),
-            #[cfg(windows)]
-            Backend::Windows => write!(f, "windows"),
             #[cfg(target_os = "macos")]
             Backend::MacOs => write!(f, "macos"),
             Backend::Dummy => write!(f, "dummy"),
@@ -101,8 +94,6 @@ impl InputEmulation {
             Backend::Xdp => {
                 Box::new(xdg_desktop_portal::DesktopPortalEmulation::new(_window_identifier).await?)
             }
-            #[cfg(windows)]
-            Backend::Windows => Box::new(windows::WindowsEmulation::new()?),
             #[cfg(target_os = "macos")]
             Backend::MacOs => Box::new(macos::MacOSEmulation::new()?),
             Backend::Dummy => Box::new(dummy::DummyEmulation::new()),
@@ -135,8 +126,6 @@ impl InputEmulation {
             Backend::Xdp,
             #[cfg(x11)]
             Backend::X11,
-            #[cfg(windows)]
-            Backend::Windows,
             #[cfg(target_os = "macos")]
             Backend::MacOs,
             Backend::Dummy,

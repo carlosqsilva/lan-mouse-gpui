@@ -18,18 +18,11 @@ use tokio::net::UnixListener;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 
-#[cfg(windows)]
-use tokio::net::TcpListener;
-#[cfg(windows)]
-use tokio::net::TcpStream;
-
 use crate::{FrontendEvent, FrontendRequest, IpcError, IpcListenerCreationError};
 
 type ConnectionId = u64;
 
 pub struct AsyncFrontendListener {
-    #[cfg(windows)]
-    listener: TcpListener,
     #[cfg(unix)]
     listener: UnixListener,
     #[cfg(unix)]
@@ -38,8 +31,6 @@ pub struct AsyncFrontendListener {
     line_streams: SelectAll<BoxStream<'static, (ConnectionId, Option<String>)>>,
     #[cfg(unix)]
     tx_streams: Vec<(ConnectionId, WriteHalf<UnixStream>)>,
-    #[cfg(windows)]
-    tx_streams: Vec<(ConnectionId, WriteHalf<TcpStream>)>,
     next_id: ConnectionId,
 }
 
@@ -72,16 +63,6 @@ impl AsyncFrontendListener {
                 Err(e) => return Err(IpcListenerCreationError::Bind(e)),
             };
             (socket_path, listener)
-        };
-
-        #[cfg(windows)]
-        let listener = match TcpListener::bind("127.0.0.1:5252").await {
-            Ok(ls) => ls,
-            // some other lan-mouse instance has bound the socket in the meantime
-            Err(e) if e.kind() == ErrorKind::AddrInUse => {
-                return Err(IpcListenerCreationError::AlreadyRunning);
-            }
-            Err(e) => return Err(IpcListenerCreationError::Bind(e)),
         };
 
         let adapter = Self {
@@ -163,86 +144,5 @@ impl Stream for AsyncFrontendListener {
         } else {
             Poll::Pending
         }
-    }
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-    use crate::connect_async::{finish, split};
-    use std::time::Duration;
-    use tokio::{io::AsyncReadExt, time::timeout};
-
-    async fn listener() -> (AsyncFrontendListener, std::net::SocketAddr) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let listener = AsyncFrontendListener {
-            listener,
-            line_streams: SelectAll::new(),
-            tx_streams: vec![],
-            next_id: 0,
-        };
-        (listener, addr)
-    }
-
-    async fn next(listener: &mut AsyncFrontendListener) -> FrontendRequest {
-        timeout(Duration::from_secs(2), listener.next())
-            .await
-            .expect("request not received")
-            .unwrap()
-            .unwrap()
-    }
-
-    #[tokio::test]
-    async fn reset_connection_does_not_block_others() {
-        let (mut listener, addr) = listener().await;
-        let mut gui = TcpStream::connect(addr).await.unwrap();
-        assert_eq!(next(&mut listener).await, FrontendRequest::Sync);
-
-        // closing a connection with unread data resets it
-        for _ in 0..2 {
-            let mut other = TcpStream::connect(addr).await.unwrap();
-            assert_eq!(next(&mut listener).await, FrontendRequest::Sync);
-            listener.broadcast(FrontendEvent::Deleted(0)).await;
-            other.read_exact(&mut [0; 1]).await.unwrap();
-            other.write_all(b"\"SaveConfiguration\"\n").await.unwrap();
-            drop(other);
-            // this request may or may not be received
-            let _ = timeout(Duration::from_millis(100), listener.next()).await;
-        }
-
-        // a separate task, so that only the requests themselves wake up the listener
-        tokio::spawn(async move {
-            for _ in 0..3 {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                gui.write_all(b"\"Create\"\n").await.unwrap();
-            }
-            future::pending::<()>().await;
-        });
-        for _ in 0..3 {
-            assert_eq!(next(&mut listener).await, FrontendRequest::Create);
-        }
-        assert_eq!(listener.tx_streams.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn finished_requests_are_received() {
-        let (mut listener, addr) = listener().await;
-        for _ in 0..20 {
-            let request = async {
-                let (rx, mut tx) = split(TcpStream::connect(addr).await.unwrap());
-                tx.request(FrontendRequest::Create).await.unwrap();
-                finish(rx, tx).await.unwrap();
-            };
-            let receive = async {
-                assert_eq!(next(&mut listener).await, FrontendRequest::Sync);
-                listener.broadcast(FrontendEvent::Deleted(0)).await;
-                assert_eq!(next(&mut listener).await, FrontendRequest::Create);
-                // process the end of the connection
-                let _ = timeout(Duration::from_millis(50), listener.next()).await;
-            };
-            tokio::join!(request, receive);
-        }
-        assert!(listener.tx_streams.is_empty());
     }
 }

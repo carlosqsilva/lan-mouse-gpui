@@ -52,9 +52,6 @@ pub enum EmulationCreationError {
     #[cfg(target_os = "macos")]
     #[error("macos: `{0}`")]
     MacOs(#[from] MacOSEmulationCreationError),
-    #[cfg(windows)]
-    #[error("windows: `{0}`")]
-    Windows(#[from] WindowsEmulationCreationError),
     #[error("capture error")]
     NoAvailableBackend,
 }
@@ -151,7 +148,3 @@ pub enum MacOSEmulationCreationError {
     #[error("input control permission is required")]
     InputControlPermission,
 }
-
-#[cfg(windows)]
-#[derive(Debug, Error)]
-pub enum WindowsEmulationCreationError {}
