@@ -265,6 +265,9 @@ impl ClientRow {
         name: &str,
         style: &PlatformStyle,
     ) -> Option<impl IntoElement> {
+        #[cfg(not(target_os = "macos"))]
+        let settings: Option<Button> = None;
+        #[cfg(target_os = "macos")]
         let mut settings = None;
         let advice = match status {
             ClientStatus::EmulationDisabled => {
@@ -284,13 +287,10 @@ impl ClientRow {
                 #[cfg(target_os = "macos")]
                 if style.is_macos() {
                     settings = Some(
-                        Button::new(
-                            ("local-network", self.handle),
-                            "Open Local Network Settings",
-                        )
-                        .on_click(|_, _, _| {
-                            crate::macos_accessibility::open_local_network_settings()
-                        }),
+                        Button::new(("local-network", self.handle), "Open System Settings")
+                            .on_click(|_, _, _| {
+                                crate::macos_accessibility::open_privacy_settings()
+                            }),
                     );
                 }
                 format!(

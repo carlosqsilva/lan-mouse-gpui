@@ -219,7 +219,7 @@ a version supporting this.
 
 When you first move the cursor to it, the *remote* device asks whether your *local* device may control it.
 Click `Allow` there if the fingerprint, of the form "aa:bb:cc:...", is the one shown on your *local* device
-under "Fingerprint of this computer". It can also be entered in advance with the `Add fingerprint` button.
+under "Fingerprint" in the tab "This computer". It can also be entered in advance with the `Add fingerprint` button.
 
 Authorized devices can be persisted using the configuration file (see [Configuration](#configuration)).
 

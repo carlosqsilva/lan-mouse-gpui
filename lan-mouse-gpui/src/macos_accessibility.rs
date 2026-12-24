@@ -10,8 +10,7 @@ use std::ptr;
 const SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
-const LOCAL_NETWORK_URL: &str =
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
+const PRIVACY_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy";
 
 type CFTypeRef = *const c_void;
 
@@ -133,8 +132,9 @@ pub fn open_settings() {
     open(SETTINGS_URL);
 }
 
-pub fn open_local_network_settings() {
-    open(LOCAL_NETWORK_URL);
+/// There is no known link to its Local Network section.
+pub fn open_privacy_settings() {
+    open(PRIVACY_URL);
 }
 
 fn open(url: &str) {
