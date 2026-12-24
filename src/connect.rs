@@ -34,6 +34,8 @@ pub(crate) enum LanMouseConnectionError {
     Refused,
     #[error("connection timed out")]
     Timeout,
+    #[error("the device has another fingerprint than before: {0}")]
+    UnexpectedFingerprint(String),
 }
 
 type Connection = (DtlsConn, DtlsReceiver);
@@ -63,15 +65,30 @@ impl Retry {
 
 type Retries = Rc<RefCell<HashMap<ClientHandle, Retry>>>;
 
+/// `expected`: fingerprint the device has to have
 async fn connect(
     addr: SocketAddr,
     cert: DtlsCertificate,
+    expected: Option<String>,
 ) -> Result<(Connection, SocketAddr), (SocketAddr, LanMouseConnectionError)> {
     log::info!("connecting to {addr} ...");
-    match tokio::time::timeout(DEFAULT_CONNECTION_TIMEOUT, dtls::connect(addr, cert)).await {
+    let authorize = Rc::new(move |cert: &[u8]| {
+        expected
+            .as_ref()
+            .is_none_or(|fp| generate_fingerprint(cert).eq_ignore_ascii_case(fp))
+    });
+    let conn = dtls::connect(addr, cert, authorize);
+    match tokio::time::timeout(DEFAULT_CONNECTION_TIMEOUT, conn).await {
         Ok(Ok(conn)) => Ok((conn, addr)),
         // sent if our certificate is not authorized
         Ok(Err(DtlsError::Refused)) => Err((addr, LanMouseConnectionError::Refused)),
+        Ok(Err(DtlsError::Unauthorized { certificate })) => {
+            let fingerprint = generate_fingerprint(&certificate);
+            Err((
+                addr,
+                LanMouseConnectionError::UnexpectedFingerprint(fingerprint),
+            ))
+        }
         Ok(Err(e)) => Err((addr, e.into())),
         Err(_) => Err((addr, LanMouseConnectionError::Timeout)),
     }
@@ -80,11 +97,12 @@ async fn connect(
 async fn connect_any(
     addrs: &[SocketAddr],
     cert: DtlsCertificate,
+    expected: Option<String>,
 ) -> Result<(Connection, SocketAddr), LanMouseConnectionError> {
     let mut error = LanMouseConnectionError::NoAddress;
     let mut joinset = JoinSet::new();
     for &addr in addrs {
-        joinset.spawn_local(connect(addr, cert.clone()));
+        joinset.spawn_local(connect(addr, cert.clone(), expected.clone()));
     }
     loop {
         match joinset.join_next().await {
@@ -93,7 +111,10 @@ async fn connect_any(
                 Ok(conn) => return Ok(conn),
                 Err((a, e)) => {
                     log::warn!("failed to connect to {a}: `{e}`");
-                    error = e;
+                    // more important than another address without an answer
+                    if !matches!(error, LanMouseConnectionError::UnexpectedFingerprint(_)) {
+                        error = e;
+                    }
                 }
             },
         };
@@ -219,7 +240,8 @@ async fn connect_to_handle(
             .map(|a| SocketAddr::new(a, port))
             .collect::<Vec<_>>();
         log::info!("client ({handle}) connecting ... (ips: {addrs:?})");
-        let res = connect_any(&addrs, cert).await;
+        let expected = client_manager.fingerprint(handle);
+        let res = connect_any(&addrs, cert, expected).await;
         let ((conn, receiver), addr) = match res {
             Ok(c) => c,
             Err(e) => {
@@ -228,6 +250,9 @@ async fn connect_to_handle(
                 log::info!("client ({handle}) next attempt in {:?}", retry.delay);
                 retries.borrow_mut().insert(handle, retry);
                 client_manager.set_connect_error(handle, Some(e.to_string()));
+                if let LanMouseConnectionError::UnexpectedFingerprint(fingerprint) = &e {
+                    client_manager.set_new_fingerprint(handle, fingerprint.clone());
+                }
                 connecting.lock().await.remove(&handle);
                 return Err(e);
             }
@@ -447,7 +472,43 @@ async fn disconnect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{crypto::certificate_fingerprint, dtls::DtlsListener};
+    use dimpl::certificate::generate_self_signed_certificate;
     use lan_mouse_ipc::EdgeRange;
+
+    #[tokio::test]
+    async fn only_the_expected_device_is_connected_to() {
+        let test = async {
+            let certificate = || generate_self_signed_certificate().unwrap();
+            let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let addr = socket.local_addr().unwrap();
+            drop(socket);
+            let cert = certificate();
+            let fingerprint = certificate_fingerprint(&cert);
+            let _listener = DtlsListener::bind(addr, cert, Rc::new(|_| true))
+                .await
+                .unwrap();
+
+            // the first connection, the known device, and another way to write it
+            let upper = fingerprint.to_uppercase();
+            for expected in [None, Some(fingerprint.clone()), Some(upper)] {
+                let result = connect_any(&[addr], certificate(), expected).await;
+                assert!(result.is_ok());
+            }
+
+            // an error of another address does not hide it
+            let unused = SocketAddr::from(([127, 0, 0, 1], 9));
+            let other = Some(certificate_fingerprint(&certificate()));
+            match connect_any(&[addr, unused], certificate(), other).await {
+                Err(LanMouseConnectionError::UnexpectedFingerprint(fp)) => {
+                    assert_eq!(fp, fingerprint)
+                }
+                Err(e) => panic!("{e}"),
+                Ok(_) => panic!("connected to an unknown device"),
+            }
+        };
+        tokio::task::LocalSet::new().run_until(test).await;
+    }
 
     fn display(x: i32) -> DisplayGeometry {
         DisplayGeometry {

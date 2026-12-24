@@ -83,6 +83,12 @@ enum CliSubcommand {
     },
     /// deauthorize a public key
     RemoveAuthorizedKey { sha256_fingerprint: String },
+    /// connect to a client although its fingerprint changed, `list` shows the
+    /// new one. Compare it with the one shown on that device first.
+    TrustFingerprint {
+        id: ClientHandle,
+        sha256_fingerprint: String,
+    },
     /// save configuration to file
     SaveConfig,
 }
@@ -150,6 +156,9 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
                         println!(
                             "id {handle}: {host}:{port} ({pos}) active: {active}, ips: {ips:?}"
                         );
+                        if let Some(fingerprint) = state.new_fingerprint {
+                            println!("    not connected, its fingerprint changed: {fingerprint}");
+                        }
                     }
                     break;
                 }
@@ -186,6 +195,13 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
         }
         CliSubcommand::RemoveAuthorizedKey { sha256_fingerprint } => {
             tx.request(FrontendRequest::RemoveAuthorizedKey(sha256_fingerprint))
+                .await?
+        }
+        CliSubcommand::TrustFingerprint {
+            id,
+            sha256_fingerprint,
+        } => {
+            tx.request(FrontendRequest::TrustFingerprint(id, sha256_fingerprint))
                 .await?
         }
         CliSubcommand::SaveConfig => tx.request(FrontendRequest::SaveConfiguration).await?,

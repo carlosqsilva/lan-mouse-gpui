@@ -117,6 +117,7 @@ impl ClientManager {
             Some((_, s)) if s.active => {
                 s.active = false;
                 s.connect_error = None;
+                s.new_fingerprint = None;
                 true
             }
             _ => false,
@@ -253,6 +254,7 @@ impl ClientManager {
             s.connect_error = None;
             // may be another device
             s.fingerprint = None;
+            s.new_fingerprint = None;
             s.dns_ips.clear();
             drop(clients);
             self.update_ips(handle);
@@ -468,8 +470,32 @@ impl ClientManager {
         self.update_connection(handle, |s| s.fingerprint = Some(fingerprint));
     }
 
+    /// the only fingerprint to accept when connecting, if it is known
+    pub(crate) fn fingerprint(&self, handle: ClientHandle) -> Option<String> {
+        self.clients
+            .borrow()
+            .get(handle as usize)
+            .and_then(|(_, s)| s.fingerprint.clone())
+    }
+
+    pub(crate) fn trust_fingerprint(&self, handle: ClientHandle, fingerprint: String) {
+        self.update_connection(handle, |s| {
+            s.fingerprint = Some(fingerprint);
+            s.new_fingerprint = None;
+            s.connect_error = None;
+        });
+    }
+
     pub(crate) fn set_connect_error(&self, handle: ClientHandle, error: Option<String>) {
-        self.update_connection(handle, |s| s.connect_error = error);
+        self.update_connection(handle, |s| {
+            s.connect_error = error;
+            s.new_fingerprint = None;
+        });
+    }
+
+    /// The device that answered is not the expected one.
+    pub(crate) fn set_new_fingerprint(&self, handle: ClientHandle, fingerprint: String) {
+        self.update_connection(handle, |s| s.new_fingerprint = Some(fingerprint));
     }
 
     /// The connection tasks have no access to the frontends, so changes they make
@@ -681,5 +707,28 @@ mod tests {
         clients.set_connect_error(handle, Some("timed out".into()));
         clients.deactivate_client(handle);
         assert_eq!(clients.get_state(handle).unwrap().1.connect_error, None);
+    }
+
+    #[test]
+    fn new_fingerprints_are_only_used_once_trusted() {
+        let clients = ClientManager::default();
+        let handle = clients.add_client();
+        let state = || clients.get_state(handle).unwrap().1;
+        clients.set_fingerprint(handle, "old".into());
+        clients.set_connect_error(handle, Some("unexpected".into()));
+        clients.set_new_fingerprint(handle, "new".into());
+        assert_eq!(clients.fingerprint(handle), Some("old".into()));
+        assert_eq!(state().new_fingerprint, Some("new".into()));
+
+        clients.trust_fingerprint(handle, "new".into());
+        assert_eq!(clients.fingerprint(handle), Some("new".into()));
+        assert_eq!(
+            (state().new_fingerprint, state().connect_error),
+            (None, None)
+        );
+
+        // may be another device
+        clients.set_hostname(handle, Some("other".into()));
+        assert_eq!(clients.fingerprint(handle), None);
     }
 }

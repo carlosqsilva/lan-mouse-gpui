@@ -230,8 +230,15 @@ pub struct ClientState {
     pub displays: Vec<DisplayGeometry>,
     /// Fingerprint it had when it was last connected. The name of the client is
     /// the one of this fingerprint, if it is authorized.
+    ///
+    /// Only a device with this fingerprint is connected to. `None` if it was
+    /// never connected, any device is accepted then.
     #[serde(default)]
     pub fingerprint: Option<String>,
+    /// Fingerprint of the device that answered the last connection attempt, if
+    /// it is not the expected one. Used after [`FrontendRequest::TrustFingerprint`].
+    #[serde(default)]
+    pub new_fingerprint: Option<String>,
     /// reply to the current placement, `None` if it still has to be sent
     #[serde(default)]
     pub placement_reply: Option<PlacementReply>,
@@ -317,6 +324,8 @@ pub enum FrontendRequest {
     AuthorizeKey(String, String),
     /// remove fingerprint (fingerprint)
     RemoveAuthorizedKey(String),
+    /// expect this fingerprint when connecting to the client from now on
+    TrustFingerprint(ClientHandle, String),
     /// change the hook command
     UpdateEnterHook(u64, Option<String>),
     /// change the leave hook command

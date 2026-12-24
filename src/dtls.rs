@@ -104,16 +104,17 @@ fn new_dtls(certificate: DtlsCertificate) -> Result<Dtls, dimpl::Error> {
     Ok(Dtls::new_12(Arc::new(config), certificate, Instant::now()))
 }
 
-/// Connects to `addr`, accepting any certificate.
+/// Connects to `addr`. Nothing is sent to devices that are not authorized.
 pub(crate) async fn connect(
     addr: SocketAddr,
     certificate: DtlsCertificate,
+    authorize: Authorize,
 ) -> Result<(DtlsConn, DtlsReceiver), DtlsError> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
     socket.connect(addr).await?;
     let mut dtls = new_dtls(certificate)?;
     dtls.set_active(true);
-    Driver::new(dtls, Transport::Connected(socket), Rc::new(|_| true))
+    Driver::new(dtls, Transport::Connected(socket), authorize)
         .handshake()
         .await
 }
@@ -470,7 +471,8 @@ mod tests {
         addr: SocketAddr,
         cert: DtlsCertificate,
     ) -> [(DtlsConn, DtlsReceiver); 2] {
-        let both = async { tokio::join!(connect(addr, cert), listener.accept()) };
+        let both =
+            async { tokio::join!(connect(addr, cert, Rc::new(|_| true)), listener.accept()) };
         let (client, (_, server)) = timeout(TIMEOUT, both).await.unwrap();
         [client.ok().unwrap(), server.ok().unwrap()]
     }
@@ -528,7 +530,12 @@ mod tests {
             let expected = allowed.certificate.clone();
             let (mut listener, addr, _) = listener(Rc::new(move |c| c == expected)).await;
             let other = certificate();
-            let both = async { tokio::join!(connect(addr, other.clone()), listener.accept()) };
+            let both = async {
+                tokio::join!(
+                    connect(addr, other.clone(), Rc::new(|_| true)),
+                    listener.accept()
+                )
+            };
             let (client, (_, server)) = timeout(TIMEOUT, both).await.unwrap();
             assert!(matches!(client, Err(DtlsError::Refused)));
             assert!(matches!(

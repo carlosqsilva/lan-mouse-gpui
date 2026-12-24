@@ -222,6 +222,11 @@ When you first move the cursor to it, the *remote* device asks whether your *loc
 Click `Allow` there if the fingerprint, of the form "aa:bb:cc:...", is the one shown on your *local* device
 under "Fingerprint" in the tab "This computer". It can also be entered in advance with the `Add fingerprint` button.
 
+Your *local* device also remembers the fingerprint of the *remote* device when it connects for the first time.
+If another one answers later, Lan Mouse does not connect, as that device could see what you type. The list of devices
+shows the new fingerprint. If it matches the one shown on the *remote* device, e.g. because Lan Mouse was set up again
+there, click `Trust new fingerprint` or use `lan-mouse cli trust-fingerprint <id> <fingerprint>`.
+
 Authorized devices can be persisted using the configuration file (see [Configuration](#configuration)).
 
 If the device still can not be entered, make sure you have UDP port `4242` (or the one selected) opened up in your firewall.
@@ -344,8 +349,8 @@ If two devices have each other as a client, moving one of them also updates the 
 the latest. Changes to the config file itself are not sent to other devices.
 
 Lan Mouse also saves the screen sizes of each client as `displays` and its `fingerprint`, to show it and the name given
-to that fingerprint while it is not connected.
-These are updated automatically.
+to that fingerprint while it is not connected. Only a device with this fingerprint is connected to.
+These are updated automatically. Without a `fingerprint`, the next device that answers is accepted.
 
 ## Roadmap
 - [x] Graphical frontend (GPUI)
