@@ -32,7 +32,6 @@ pub fn read(dark: bool) -> SystemColors {
         msg_send_id_id(nsappearance, sel(c"setCurrentAppearance:"), appearance);
         let colors = SystemColors {
             accent: color(c"controlAccentColor"),
-            window_bg: color(c"windowBackgroundColor"),
             text: color(c"labelColor"),
             text_secondary: color(c"secondaryLabelColor"),
             separator: color(c"separatorColor"),

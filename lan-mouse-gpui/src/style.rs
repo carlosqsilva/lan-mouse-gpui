@@ -338,10 +338,12 @@ const KDE: Metrics = Metrics {
 };
 
 /// What the system reports, `None` if unknown.
+///
+/// Not the background of the window: macOS reports the same white that the
+/// cards have, so they would no longer stand out.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SystemColors {
     pub accent: Option<Rgba>,
-    pub window_bg: Option<Rgba>,
     pub text: Option<Rgba>,
     pub text_secondary: Option<Rgba>,
     pub separator: Option<Rgba>,
@@ -383,10 +385,6 @@ impl PlatformStyle {
             },
         };
         let colors = &mut style.colors;
-        if let Some(color) = system.window_bg {
-            colors.window_bg = color.into();
-            colors.titlebar_and_tab_strip_bg = color.into();
-        }
         for (color, system) in [
             (&mut colors.text, system.text),
             (&mut colors.text_secondary, system.text_secondary),
