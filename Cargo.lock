@@ -4573,7 +4573,6 @@ dependencies = [
  "local-channel",
  "log",
  "notify",
- "rcgen",
  "rustls",
  "serde",
  "serde_json",
