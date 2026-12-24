@@ -69,12 +69,19 @@ fn show_main_window(cx: &mut App) {
     }
 
     cx.set_global(MainWindow::Opening);
+    let metrics = style::style(cx).metrics;
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(560.), px(720.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, metrics.window, cx)),
+        window_min_size: Some(metrics.min_window),
         titlebar: Some(TitlebarOptions {
             title: Some("Lan Mouse".into()),
-            ..Default::default()
+            // the tabs take the place of the title on macOS, see `MainView`
+            appears_transparent: cfg!(target_os = "macos"),
+            traffic_light_position: Some(point(px(18.), px(18.))),
         }),
+        app_owns_titlebar_drag: true,
+        // otherwise a compositor may leave drawing the title bar to the app
+        window_decorations: Some(WindowDecorations::Server),
         app_id: Some(APP_ID.into()),
         ..Default::default()
     };

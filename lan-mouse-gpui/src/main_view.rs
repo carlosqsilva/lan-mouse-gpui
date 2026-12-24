@@ -1,27 +1,40 @@
 use std::collections::BTreeMap;
 
+use gpui_kit::base::{Tab, Tabs};
 use gpui_kit::component::{
-    ActiveTheme, Sizable,
+    Sizable,
     alert::Alert,
-    button::{Button, ButtonVariants},
+    button::{Button as OldButton, ButtonVariants},
+    scroll::ScrollableElement,
 };
-use gpui_kit::*;
+use gpui_kit::{prelude::FluentBuilder, *};
 use lan_mouse_ipc::{ClientHandle, Status};
 
 use crate::{
     access::{AllowedDevices, Requests},
     arrangement::{Arrangement, DeviceClicked},
     client_row::ClientRow,
+    controls::{Button, ICON, Icon, card, heading, scroll_list, small_text},
     daemon::Daemon,
-    style,
+    style::{self, PlatformStyle, style},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Devices,
+    ThisComputer,
+}
 
 pub struct MainView {
     daemon: Entity<Daemon>,
+    page: Page,
     rows: BTreeMap<ClientHandle, Entity<ClientRow>>,
     arrangement: Entity<Arrangement>,
     requests: Entity<Requests>,
     allowed_devices: Entity<AllowedDevices>,
+    rows_scroll: ScrollHandle,
+    /// only for windows that are too small for everything but the list
+    page_scroll: ScrollHandle,
 }
 
 impl MainView {
@@ -40,17 +53,23 @@ impl MainView {
         let arrangement = cx.new(Arrangement::new);
         cx.subscribe_in(&arrangement, window, |this, _, event, window, cx| {
             let DeviceClicked(handle) = event;
-            if let Some(row) = this.rows.get(handle) {
-                row.update(cx, |row, cx| row.edit(window, cx));
-            }
+            this.edit(*handle, window, cx);
         })
         .detach();
+        // the window was opened because of the request
+        let page = match daemon.read(cx).requests.is_empty() {
+            true => Page::Devices,
+            false => Page::ThisComputer,
+        };
         let mut this = Self {
             daemon,
+            page,
             arrangement,
             rows: Default::default(),
             requests: cx.new(|cx| Requests::new(window, cx)),
             allowed_devices: cx.new(|cx| AllowedDevices::new(window, cx)),
+            rows_scroll: Default::default(),
+            page_scroll: Default::default(),
         };
         this.update_rows(window, cx);
         this
@@ -75,10 +94,181 @@ impl MainView {
             }
         }
         let created = self.daemon.update(cx, |daemon, _| daemon.take_created());
-        if let Some(row) = created.and_then(|handle| self.rows.get(&handle)) {
-            row.update(cx, |row, cx| row.edit(window, cx));
+        if let Some(handle) = created {
+            self.edit(handle, window, cx);
         }
         cx.notify();
+    }
+
+    /// Opens the settings of a device.
+    fn edit(&mut self, handle: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.rows.keys().position(|other| *other == handle) else {
+            return;
+        };
+        self.rows[&handle].update(cx, |row, cx| row.edit(window, cx));
+        self.rows_scroll.scroll_to_item(index);
+        cx.notify();
+    }
+
+    fn render_tab(&self, page: Page, style: &PlatformStyle, cx: &mut Context<Self>) -> Tab {
+        let PlatformStyle {
+            colors, metrics, ..
+        } = *style;
+        let (id, label, icon) = match page {
+            Page::Devices => ("tab-devices", "Devices", Icon::Devices),
+            Page::ThisComputer => ("tab-this-computer", "This computer", Icon::Computer),
+        };
+        let selected = self.page == page;
+        let requests = match page {
+            Page::Devices => 0,
+            Page::ThisComputer => self.daemon.read(cx).requests.len(),
+        };
+        let accessibility_label = match requests {
+            0 => label.to_owned(),
+            1 => format!("{label}, 1 device is asking"),
+            n => format!("{label}, {n} devices are asking"),
+        };
+        let badge = (requests > 0).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(16.))
+                .rounded_full()
+                .bg(colors.accent)
+                .text_color(colors.on_accent_text)
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(requests.to_string())
+        });
+        let tab = Tab::new(id)
+            .selected(selected)
+            .accessibility_label(accessibility_label)
+            .gap(px(8.))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.page = page;
+                cx.notify();
+            }));
+        let tab = match style.is_macos() {
+            true => tab
+                .h(px(26.))
+                .px(px(16.))
+                .rounded_full()
+                .map(|tab| match selected {
+                    true => tab
+                        .bg(colors.segmented_selected_bg)
+                        .shadow_sm()
+                        .font_weight(FontWeight::SEMIBOLD),
+                    false => tab.bg(colors.segmented_bg),
+                }),
+            false => tab
+                .h_full()
+                .px(px(18.))
+                // keeps the label in place
+                .pb(px(3.))
+                .border_t_3()
+                .map(|tab| match selected {
+                    true => tab.border_color(colors.accent).bg(colors.window_bg),
+                    false => tab
+                        .border_color(transparent_black())
+                        .hover(|tab| tab.bg(colors.text.opacity(0.05))),
+                })
+                .child(icon.view(ICON, colors.text)),
+        };
+        let focus = match style.is_macos() {
+            true => style.focus_ring(),
+            // an outline would be cut off at the top
+            false => vec![
+                BoxShadow::new(px(0.), px(0.), colors.focus_ring)
+                    .spread_radius(metrics.focus_ring)
+                    .inset(),
+            ],
+        };
+        tab.focus_visible(|tab| tab.shadow(focus))
+            .child(label)
+            .children(badge)
+    }
+
+    /// The top of the window, with the tabs unless something has to be fixed
+    /// first.
+    fn render_title_area(
+        &self,
+        tabs: bool,
+        style: &PlatformStyle,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let colors = style.colors;
+        let tabs = tabs.then(|| {
+            Tabs::new("tabs")
+                .flex()
+                .items_center()
+                .child(self.render_tab(Page::Devices, style, cx))
+                .child(self.render_tab(Page::ThisComputer, style, cx))
+        });
+        let area = div()
+            .id("title-area")
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .h(style.metrics.title_area_height);
+        if !style.is_macos() {
+            // the title bar is above it
+            return area.when_some(tabs, |area, tabs| {
+                let line = div().h(px(1.)).bg(colors.card_border);
+                area.bg(colors.titlebar_and_tab_strip_bg)
+                    .child(line.absolute().left_0().right_0().bottom_0())
+                    // the selected tab covers the line
+                    .child(tabs.h_full())
+            });
+        }
+        area.on_mouse_down(MouseButton::Left, |event, window, _| {
+            match event.click_count {
+                2 => window.titlebar_double_click(),
+                _ => window.start_window_move(),
+            }
+        })
+        .map(|area| match tabs {
+            Some(tabs) => area.child(
+                tabs.h(px(30.))
+                    .p(px(2.))
+                    .rounded_full()
+                    .bg(colors.segmented_bg),
+            ),
+            None => area.child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Lan Mouse"),
+            ),
+        })
+    }
+
+    fn render_devices(&self, style: &PlatformStyle, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let add = Button::new("add", "Add")
+            .icon(Icon::Plus)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.daemon.update(cx, |daemon, _| daemon.create_client());
+            }));
+        let rows = self.rows.values();
+        let list = match self.rows.len() {
+            0 => card(style).px(px(12.)).py(px(11.)).child(
+                small_text(style).child("No devices yet. Add the computer you want to control."),
+            ),
+            n => scroll_list(
+                "devices",
+                &self.rows_scroll,
+                rows.map(|row| row.clone().into_any_element()),
+                style.metrics.device_row_height * n.min(2) as f32,
+                style,
+            ),
+        };
+        vec![
+            self.arrangement.clone().into_any_element(),
+            heading("Devices to control", Some(add), style).into_any_element(),
+            list.into_any_element(),
+        ]
     }
 
     #[cfg(target_os = "macos")]
@@ -99,7 +289,7 @@ impl MainView {
             )
             .child(
                 div().flex().justify_end().child(
-                    Button::new("open-settings")
+                    OldButton::new("open-settings")
                         .primary()
                         .small()
                         .label("Open System Settings")
@@ -126,7 +316,7 @@ impl MainView {
                     .child(Alert::warning((id, 0usize), message)),
             )
             .child(
-                Button::new(id)
+                OldButton::new(id)
                     .small()
                     .label("Try again")
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -136,113 +326,111 @@ impl MainView {
     }
 }
 
-impl Render for MainView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl MainView {
+    fn render_messages(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let daemon = self.daemon.read(cx);
         let connected = daemon.is_connected();
-        let starting = daemon.starting && !connected;
         let accessibility = daemon.accessibility;
+        let mut messages = Vec::new();
+        #[cfg(target_os = "macos")]
+        if !accessibility {
+            messages.push(Self::accessibility_alert().into_any_element());
+        }
         let capture_disabled = accessibility && daemon.capture == Some(Status::Disabled);
         let emulation_disabled = accessibility && daemon.emulation == Some(Status::Disabled);
-        let has_requests = !daemon.requests.is_empty();
         let error = daemon.error.clone();
-        let muted = cx.theme().muted_foreground;
-        let hint = |text: &'static str| div().text_sm().text_color(muted).child(text);
+        if !connected {
+            if daemon.starting {
+                messages.push(div().child("Starting…").into_any_element());
+            } else if accessibility {
+                messages.push(
+                    OldButton::new("start")
+                        .label("Start")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.daemon
+                                .update(cx, |daemon, cx| daemon.start_service(cx));
+                        }))
+                        .into_any_element(),
+                );
+            }
+            return messages;
+        }
+        if let Some(error) = error {
+            let alert = Alert::error("error", error).on_close(cx.listener(|this, _, _, cx| {
+                this.daemon.update(cx, |daemon, cx| {
+                    daemon.error = None;
+                    cx.notify();
+                });
+            }));
+            messages.push(alert.into_any_element());
+        }
+        for (disabled, id, message) in [
+            (
+                capture_disabled,
+                "enable-capture",
+                "Input capture is off: this computer can't control other devices.",
+            ),
+            (
+                emulation_disabled,
+                "enable-emulation",
+                "Input emulation is off: other devices can't control this computer.",
+            ),
+        ] {
+            if disabled {
+                messages.push(self.disabled_alert(id, message, cx).into_any_element());
+            }
+        }
+        messages
+    }
+}
 
-        let root = div()
-            .id("main")
-            .overflow_y_scroll()
+impl Render for MainView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let style = style(cx);
+        let PlatformStyle {
+            colors, metrics, ..
+        } = style;
+        let connected = self.daemon.read(cx).is_connected();
+        let content = match (connected, self.page) {
+            (false, _) => Vec::new(),
+            (true, Page::Devices) => self.render_devices(&style, cx),
+            (true, Page::ThisComputer) => vec![
+                self.requests.clone().into_any_element(),
+                self.allowed_devices.clone().into_any_element(),
+            ],
+        };
+        let page = div()
+            .id(match self.page {
+                Page::Devices => "page-devices",
+                Page::ThisComputer => "page-this-computer",
+            })
             .flex()
             .flex_col()
             .size_full()
-            .gap_3()
-            .p_4()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground);
-        #[cfg(target_os = "macos")]
-        let root = root.children((!accessibility).then(Self::accessibility_alert));
-        if starting {
-            return root.child(hint("Starting…"));
-        }
-        if !connected {
-            // it can't do anything without the permission and is started once granted
-            return root.children(accessibility.then(|| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(Alert::warning(
-                        "not-running",
-                        "Lan Mouse isn't running in the background.",
-                    )))
-                    .child(
-                        Button::new("start")
-                            .primary()
-                            .small()
-                            .label("Start")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.daemon
-                                    .update(cx, |daemon, cx| daemon.start_service(cx));
-                            })),
-                    )
-            }));
-        }
-
-        root.children(has_requests.then(|| self.requests.clone()))
-            .children(error.map(|error| {
-                Alert::error("error", error).on_close(cx.listener(|this, _, _, cx| {
-                    this.daemon.update(cx, |daemon, cx| {
-                        daemon.error = None;
-                        cx.notify();
-                    });
-                }))
-            }))
-            .children(capture_disabled.then(|| {
-                self.disabled_alert(
-                    "enable-capture",
-                    "Input capture is off: this computer can't control other devices.",
-                    cx,
-                )
-            }))
-            .children(emulation_disabled.then(|| {
-                self.disabled_alert(
-                    "enable-emulation",
-                    "Input emulation is off: other devices can't control this computer.",
-                    cx,
-                )
-            }))
-            // nothing to arrange yet
-            .children((!self.rows.is_empty()).then(|| self.arrangement.clone()))
+            .overflow_y_scroll()
+            .track_scroll(&self.page_scroll)
+            .pt(metrics.content_top)
+            .px(metrics.content_padding)
+            .pb(metrics.content_padding)
+            .children(self.render_messages(cx))
+            .children(content);
+        div()
+            .id("main")
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(colors.window_bg)
+            .text_color(colors.text)
+            .text_size(metrics.text)
+            .line_height(metrics.line)
+            .child(self.render_title_area(connected, &style, cx))
             .child(
                 div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Devices to control"),
-                    )
-                    .child(Button::new("add").primary().small().label("Add").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.daemon.update(cx, |daemon, _| daemon.create_client());
-                        }),
-                    )),
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(page)
+                    .vertical_scrollbar(&self.page_scroll),
             )
-            .children(
-                self.rows
-                    .is_empty()
-                    .then(|| hint("No devices yet. Add the computer you want to control.")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .gap_3()
-                    .children(self.rows.values().cloned()),
-            )
-            .child(self.allowed_devices.clone())
     }
 }
