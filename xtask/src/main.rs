@@ -36,19 +36,27 @@ enum Task {
         /// Build in release mode.
         #[arg(long)]
         release: bool,
+        /// Build with the given cargo profile, e.g. `release-fast`.
+        #[arg(long, value_name = "NAME", conflicts_with = "release")]
+        profile: Option<String>,
     },
 }
 
 fn main() -> Result<()> {
     let root = workspace_root();
     match Cli::parse().command {
-        Task::BundleMacos { release } => {
+        Task::BundleMacos { release, profile } => {
             // Fail before building anything.
             if !cfg!(target_os = "macos") {
                 bail!("bundle-macos only runs on macOS");
             }
-            cargo_bundle(&root, release)?;
-            let exec_path = bundle_executable(&root, release)?;
+            let profile = match &profile {
+                Some(profile) => profile,
+                None if release => "release",
+                None => "dev",
+            };
+            cargo_bundle(&root, profile)?;
+            let exec_path = bundle_executable(&root, profile)?;
             let app = app_bundle(&exec_path)?;
             check_libraries(&exec_path)?;
             add_icons(&root.join(MACOS_RESOURCES), &app.join("Contents/Resources"))?;
@@ -153,22 +161,21 @@ fn cargo() -> Command {
     Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
-fn cargo_bundle(root: &Path, release: bool) -> Result<()> {
+fn cargo_bundle(root: &Path, profile: &str) -> Result<()> {
     let mut cmd = cargo();
     // Only the .app: by default cargo-bundle also builds a .dmg, which would
     // contain the app before it is signed.
     cmd.current_dir(root).args(["bundle", "--format", "osx"]);
-    if release {
-        cmd.arg("--release");
-    }
+    cmd.args(["--profile", profile]);
     run(&mut cmd)
         .context("cargo bundle failed (install it with `cargo install --locked cargo-bundle`)")
 }
 
 /// The main executable of the bundle `cargo bundle` creates.
-fn bundle_executable(root: &Path, release: bool) -> Result<PathBuf> {
+fn bundle_executable(root: &Path, profile: &str) -> Result<PathBuf> {
     let mut dir = target_dir(root)?;
-    dir.push(if release { "release" } else { "debug" });
+    // The directory of the `dev` profile is the only one not named after it.
+    dir.push(if profile == "dev" { "debug" } else { profile });
     Ok(dir
         .join("bundle/osx")
         .join(APP_NAME)

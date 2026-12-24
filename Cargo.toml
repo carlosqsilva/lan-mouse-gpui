@@ -18,11 +18,23 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/feschber/lan-mouse"
 
+[profile.dev]
+# keeps line numbers in backtraces, but makes `target` a lot smaller
+debug = "line-tables-only"
+
 [profile.release]
 codegen-units = 1
 lto = "fat"
 strip = true
 panic = "abort"
+
+# optimized local builds: faster to compile than `release`, but not for shipping
+[profile.release-fast]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 256
+incremental = true
 
 [build-dependencies]
 shadow-rs = "1.2.0"

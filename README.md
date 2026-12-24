@@ -162,7 +162,8 @@ The `pre-commit` script runs `cargo fmt --all` (and fails if files were modified
 # Install dependencies
 cargo install --locked cargo-bundle
 # Create the .app bundle: runs `cargo bundle`, adds the icons and signs the app.
-# Pass --release for a release build.
+# Pass --release for a release build, or --profile release-fast for an optimized
+# local build that compiles faster.
 cargo xtask bundle-macos
 ```
 </details>
