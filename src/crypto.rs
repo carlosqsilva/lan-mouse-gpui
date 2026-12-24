@@ -68,3 +68,18 @@ pub(crate) fn generate_key_and_cert(path: &Path) -> Result<Certificate, Error> {
     writer.write_all(serialized.as_bytes())?;
     Ok(cert)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Authorized keys are stored as fingerprints, so the format must not change.
+    #[test]
+    fn fingerprint_is_colon_separated_lowercase_sha256() {
+        assert_eq!(
+            generate_fingerprint(b"abc"),
+            "ba:78:16:bf:8f:01:cf:ea:41:41:40:de:5d:ae:22:23:\
+             b0:03:61:a3:96:17:7a:9c:b4:10:ff:61:f2:00:15:ad"
+        );
+    }
+}

@@ -3,7 +3,7 @@ use input_event::{
     geometry::{Display as DisplayGeometry, EdgeRange, InvalidEdgeRange, round_fraction},
 };
 use num_enum::{IntoPrimitive, TryFromPrimitive, TryFromPrimitiveError};
-use paste::paste;
+use pastey::paste;
 use std::{
     fmt::{Debug, Display, Formatter},
     mem::size_of,
