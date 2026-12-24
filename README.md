@@ -46,25 +46,45 @@ It can be used as a remote control for any device supported by Lan Mouse.
 
 ## Installation
 
-All downloads are in the [releases section](https://github.com/carlosqsilva/lan-mouse-gpui/releases).
+```sh
+curl -fsSL https://raw.githubusercontent.com/carlosqsilva/lan-mouse-gpui/main/install.sh | sh
+```
+
+This installs the latest release for your system:
+- **Linux** (`amd64` and `arm64`): for your user in `~/.local`, with an entry in the application menu.
+- **MacOS** (Apple silicon): in `/Applications`. Grant the Accessibility permission when Lan Mouse asks for it.
+
+Run the same command again to update or remove Lan Mouse. Your settings in `~/.config/lan-mouse` are kept.
+
+> [!NOTE]
+> Depending on your system, you may have to allow UDP port `4242` in the firewall, or the port you selected in
+> Lan Mouse. This is not needed if no firewall is active, as on many Linux systems. Otherwise, use e.g.
+> `sudo ufw allow 4242/udp` for `ufw`, or for `firewalld`:
+> ```sh
+> sudo firewall-cmd --permanent --add-port=4242/udp && sudo firewall-cmd --reload
+> ```
+
+### Without the script
 
 <details>
     <summary>Linux</summary>
 
-There is an AppImage and a plain binary, each for `amd64` and `arm64`. To run the AppImage:
+The [releases section](https://github.com/carlosqsilva/lan-mouse-gpui/releases) has an AppImage and a plain binary,
+each for `amd64` and `arm64`. To run the AppImage:
 
 ```sh
 chmod +x lan-mouse-linux-amd64.AppImage
 ./lan-mouse-linux-amd64.AppImage
 ```
 
-The plain binary needs `libxkbcommon`, which is already installed on systems with KDE Plasma.
+Both need `libxkbcommon`, which is already installed on systems with KDE Plasma.
+See [Manual Installation](#manual-installation) for the icons, desktop entry and firewall.
 </details>
 
 <details>
     <summary>MacOS</summary>
 
-- Download `lan-mouse-macos-arm64.zip` from the releases page (Apple silicon only)
+- Download `lan-mouse-macos-arm64.zip` from the [releases section](https://github.com/carlosqsilva/lan-mouse-gpui/releases) (Apple silicon only)
 - Unzip it
 - Remove the quarantine with `xattr -rd com.apple.quarantine "Lan Mouse.app"`.
   The app is not notarized by Apple, so macOS otherwise refuses to open it, saying that it could not be checked for malware.
@@ -75,13 +95,15 @@ The plain binary needs `libxkbcommon`, which is already installed on systems wit
 
 </details>
 
+### Manual Installation
+
 <details>
-    <summary>Manual Installation</summary>
+    <summary>Install the files yourself or compile from source</summary>
 
 The `lan-mouse` binary can be downloaded from the releases page or compiled from source (see below).
 For compiling, first [install the necessary dependencies](#dependencies--compiling-from-source).
 
-### Installing desktop file, app icon and firewall rules (optional)
+#### Installing desktop file, app icon and firewall rules (optional)
 ```sh
 # install lan-mouse (replace path/to/ with the correct path)
 sudo cp path/to/lan-mouse /usr/local/bin/
@@ -102,7 +124,7 @@ sudo cp firewall/lan-mouse.xml /etc/firewalld/services
 Instead of downloading from the releases, the `lan-mouse` binary
 can be easily compiled via cargo:
 
-### Compiling and installing manually:
+#### Compiling and installing manually:
 ```sh
 # compile in release mode
 cargo build --release
@@ -111,13 +133,13 @@ cargo build --release
 sudo cp target/release/lan-mouse /usr/local/bin/
 ```
 
-### Compiling and installing via cargo:
+#### Compiling and installing via cargo:
 ```sh
 # run in the root of this repository, will end up in ~/.cargo/bin
 cargo install --path .
 ```
 
-### Conditional compilation
+#### Conditional compilation
 Support for other platforms is omitted automatically based on the active
 rust toolchain.
 
