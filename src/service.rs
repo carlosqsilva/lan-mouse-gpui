@@ -1,6 +1,6 @@
 use crate::{
     capture::{Capture, CaptureType, ICaptureEvent},
-    client::ClientManager,
+    client::{ClientManager, Placement},
     config::{Config, ConfigClient},
     connect::LanMouseConnection,
     crypto,
@@ -13,6 +13,7 @@ use lan_mouse_ipc::{
     AsyncFrontendListener, ClientHandle, DisplayGeometry, EdgeRange, FrontendEvent,
     FrontendRequest, IpcError, IpcListenerCreationError, Position, Status,
 };
+use lan_mouse_proto::PlacementResult;
 use log;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -73,6 +74,10 @@ pub struct Service {
     next_trigger_handle: u64,
     /// connection that is currently controlling this device
     controller: Option<SocketAddr>,
+    /// client that is currently controlled by this device
+    entered: Option<ClientHandle>,
+    /// placement sent by that client, applied once it is left
+    pending_placement: Option<Placement>,
     capture_window_id: Arc<Mutex<Option<input_capture::WindowIdentifier>>>,
     emulation_window_id: Arc<Mutex<Option<input_emulation::WindowIdentifier>>>,
     /// triggered once the frontend reported its window id (or that it has none);
@@ -194,6 +199,8 @@ impl Service {
             incoming_conns: Default::default(),
             next_trigger_handle: 0,
             controller: None,
+            entered: None,
+            pending_placement: None,
             capture_window_id,
             emulation_window_id,
             notify_window_id,
@@ -337,6 +344,7 @@ impl Service {
                 port: c.port,
                 pos: c.pos,
                 range: c.range,
+                placed_at: c.placed_at,
                 active: s.active,
                 enter_hook: c.cmd,
                 leave_hook: c.leave_cmd,
@@ -450,7 +458,81 @@ impl Service {
                     self.client_manager.set_peer_commit(handle, Some(commit));
                     self.broadcast_client(handle);
                 }
+                self.send_placement(addr);
             }
+            EmulationEvent::Placement {
+                addr,
+                pos,
+                range,
+                time,
+            } => {
+                let result = self.handle_placement(addr, Placement { pos, range, time });
+                log::info!("{addr} moved this device: {result:?}");
+                self.emulation.reply_placement(addr, time, result);
+            }
+        }
+    }
+
+    /// Sends a change that the device missed, as it is reachable now.
+    fn send_placement(&mut self, addr: SocketAddr) {
+        if let Some(handle) = self.client_manager.find_client(addr) {
+            if self.client_manager.has_unsent_placement(handle) {
+                self.capture.connect(handle);
+            }
+        }
+    }
+
+    /// The given peer was arranged by its user, `placement` is the matching
+    /// place on this device.
+    fn handle_placement(&mut self, addr: SocketAddr, placement: Placement) -> PlacementResult {
+        let Placement { pos, range, time } = placement;
+        let Some(handle) = self.client_manager.find_client(addr) else {
+            return PlacementResult::Unknown;
+        };
+        if !self.client_manager.is_newer_placement(handle, time) {
+            self.send_placement(addr);
+            return PlacementResult::Applied;
+        }
+        if self.entered == Some(handle) {
+            // replaced by this one, even if it can't be applied
+            self.pending_placement = None;
+        }
+        let others = self.client_manager.overlapping_at(handle, pos, range);
+        if !others.is_empty() {
+            log::info!("not moving client {handle}, {others:?} are at {pos}, {range}");
+            return PlacementResult::Kept;
+        }
+        if self.entered == Some(handle) {
+            // Recreating the capture would release it, while the user is
+            // arranging the devices over there.
+            self.pending_placement = Some(placement);
+        } else {
+            self.apply_placement(handle, placement);
+        }
+        PlacementResult::Applied
+    }
+
+    fn apply_placement(&mut self, handle: ClientHandle, placement: Placement) {
+        let recreate = self.client_manager.apply_placement(handle, placement);
+        self.placement_changed(handle, recreate);
+        self.save_config();
+    }
+
+    fn client_left(&mut self) {
+        let Some(handle) = self.entered.take() else {
+            return;
+        };
+        let Some(placement) = self.pending_placement.take() else {
+            return;
+        };
+        let Placement { pos, range, time } = placement;
+        // something else may have been moved in the meantime
+        let is_free = self
+            .client_manager
+            .overlapping_at(handle, pos, range)
+            .is_empty();
+        if is_free && self.client_manager.is_newer_placement(handle, time) {
+            self.apply_placement(handle, placement);
         }
     }
 
@@ -471,6 +553,7 @@ impl Service {
                 }
             }
             ICaptureEvent::CaptureDisabled => {
+                self.client_left();
                 self.capture_status = Status::Disabled;
                 self.notify_frontend(FrontendEvent::CaptureStatus(self.capture_status));
             }
@@ -480,6 +563,7 @@ impl Service {
             }
             ICaptureEvent::ClientEntered(handle) => {
                 log::info!("entering client {handle} ...");
+                self.entered = Some(handle);
                 // the startup lookup may have failed (e.g. network / mDNS
                 // not ready yet) => retry instead of staying unreachable
                 if let Some((_, s)) = self.client_manager.get_state(handle) {
@@ -491,6 +575,7 @@ impl Service {
             }
             ICaptureEvent::ClientLeft(handle) => {
                 log::info!("leaving client {handle} ...");
+                self.client_left();
                 self.spawn_hook_command(handle, HookKind::Leave);
             }
             ICaptureEvent::Displays(displays) => {
@@ -695,6 +780,9 @@ impl Service {
     }
 
     fn remove_client(&mut self, handle: ClientHandle) {
+        if self.entered == Some(handle) {
+            self.pending_placement = None;
+        }
         if self
             .client_manager
             .remove_client(handle)
@@ -737,8 +825,17 @@ impl Service {
     }
 
     fn update_placement(&mut self, handle: ClientHandle, pos: Position, range: EdgeRange) {
+        let recreate = self.client_manager.set_placement(handle, pos, range);
+        self.placement_changed(handle, recreate);
+        // the client is told as soon as there is a connection
+        if self.client_manager.has_unsent_placement(handle) {
+            self.capture.connect(handle);
+        }
+    }
+
+    fn placement_changed(&mut self, handle: ClientHandle, recreate: bool) {
         // recreate the capture at the new place
-        if self.client_manager.set_placement(handle, pos, range) {
+        if recreate {
             self.deactivate_client(handle);
             self.activate_client(handle);
         }

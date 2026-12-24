@@ -83,6 +83,8 @@ enum CaptureRequest {
     Reenable,
     /// set release bind
     SetReleaseBind(Vec<scancode::Linux>),
+    /// connect to a client without entering it
+    Connect(CaptureHandle),
 }
 
 impl Capture {
@@ -165,6 +167,13 @@ impl Capture {
     pub(crate) fn destroy(&self, handle: CaptureHandle) {
         self.request_tx
             .send(CaptureRequest::Destroy(handle))
+            .expect("channel closed");
+    }
+
+    /// connect to a client without entering it, e.g. to tell it that it was moved
+    pub(crate) fn connect(&self, handle: CaptureHandle) {
+        self.request_tx
+            .send(CaptureRequest::Connect(handle))
             .expect("channel closed");
     }
 
@@ -283,6 +292,7 @@ impl CaptureTask {
                         CaptureRequest::Create(h, p, r, t) => self.add_capture(h, p, r, t),
                         CaptureRequest::SetController(pos) => self.controller = pos,
                         CaptureRequest::Destroy(h) => self.remove_capture(h),
+                        CaptureRequest::Connect(h) => self.conn.connect(h).await,
                         CaptureRequest::Release(_) => { /* nothing to do */ }
                         CaptureRequest::SetReleaseBind(bind) => {
                             self.release_bind.borrow_mut().clone_from(&bind);
@@ -395,6 +405,7 @@ impl CaptureTask {
                         self.add_capture(h, p, r, t);
                         capture.create(h, p, r).await?;
                     }
+                    CaptureRequest::Connect(h) => self.conn.connect(h).await,
                     CaptureRequest::Destroy(h) => {
                         // If the capture we're tearing down is the
                         // currently-active one, treat this as a

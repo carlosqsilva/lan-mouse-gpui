@@ -4,9 +4,9 @@ use futures::StreamExt;
 use input_emulation::{EmulationHandle, InputEmulation, InputEmulationError, WindowIdentifier};
 use input_event::{
     Event,
-    geometry::{self, Display, EdgePoint},
+    geometry::{self, Display, EdgePoint, EdgeRange},
 };
-use lan_mouse_proto::{MAX_DISPLAYS, Position, ProtoEvent};
+use lan_mouse_proto::{MAX_DISPLAYS, PlacementResult, Position, ProtoEvent};
 use local_channel::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::{
@@ -73,12 +73,21 @@ pub(crate) enum EmulationEvent {
         addr: SocketAddr,
         commit: [u8; 8],
     },
+    /// This device was moved in the arrangement of a peer that is allowed to
+    /// control it. Must be answered with [`Emulation::reply_placement`].
+    Placement {
+        addr: SocketAddr,
+        pos: lan_mouse_ipc::Position,
+        range: EdgeRange,
+        time: u64,
+    },
 }
 
 enum EmulationRequest {
     Reenable,
     /// the capture zone of this connection was entered at the given fraction
     Release(SocketAddr, Option<f64>),
+    Reply(SocketAddr, ProtoEvent),
     ChangePort(u16),
     DisconnectUnauthorized,
     Terminate,
@@ -113,6 +122,13 @@ impl Emulation {
     pub(crate) fn send_leave_event(&self, addr: SocketAddr, fraction: Option<f64>) {
         self.request_tx
             .send(EmulationRequest::Release(addr, fraction))
+            .expect("channel closed");
+    }
+
+    pub(crate) fn reply_placement(&self, addr: SocketAddr, time: u64, result: PlacementResult) {
+        let event = ProtoEvent::PlacementAck { time, result };
+        self.request_tx
+            .send(EmulationRequest::Reply(addr, event))
             .expect("channel closed");
     }
 
@@ -214,6 +230,9 @@ impl ListenTask {
                                 self.emulation_proxy.request_displays(addr);
                                 self.event_tx.send(EmulationEvent::PeerHello { addr, commit }).expect("channel closed");
                             }
+                            ProtoEvent::Placement { pos, range, time } => {
+                                self.event_tx.send(EmulationEvent::Placement { addr, pos: to_ipc_pos(pos), range, time }).expect("channel closed");
+                            }
                             _ => {}
                         }
                     }
@@ -252,6 +271,7 @@ impl ListenTask {
                         }
                         self.listener.reply(addr, ProtoEvent::Leave(0)).await;
                     }
+                    EmulationRequest::Reply(addr, event) => self.listener.reply(addr, event).await,
                     EmulationRequest::ChangePort(port) => {
                         self.listener.request_port_change(port);
                         let result = self.listener.port_changed().await;

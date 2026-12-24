@@ -1,15 +1,16 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashSet,
     net::{IpAddr, SocketAddr},
     rc::Rc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use slab::Slab;
 use tokio::sync::Notify;
 
 use lan_mouse_ipc::{
-    ClientConfig, ClientHandle, ClientState, DisplayGeometry, EdgeRange, Position,
+    ClientConfig, ClientHandle, ClientState, DisplayGeometry, EdgeRange, PlacementReply, Position,
 };
 
 use crate::config::ConfigClient;
@@ -18,6 +19,21 @@ use crate::config::ConfigClient;
 pub struct ClientManager {
     clients: Rc<RefCell<Slab<(ClientConfig, ClientState)>>>,
     changes: Rc<Changes>,
+    /// Latest time of any placement, including those of other devices. Later
+    /// changes get a later time, even if the clock of this device is slow.
+    latest_placement: Rc<Cell<u64>>,
+}
+
+/// Far in the future, but can be saved as a (signed) integer and incremented.
+const MAX_PLACEMENT_TIME: u64 = 1 << 53;
+
+/// a client that was moved
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Placement {
+    pub(crate) pos: Position,
+    pub(crate) range: EdgeRange,
+    /// see [`ClientConfig::placed_at`]
+    pub(crate) time: u64,
 }
 
 /// clients whose connection state changed since the last [`ClientManager::changed`]
@@ -44,6 +60,7 @@ impl ClientManager {
             port: config_client.port,
             pos: config_client.pos,
             range: config_client.range,
+            placed_at: config_client.placed_at,
             cmd: config_client.enter_hook,
             leave_cmd: config_client.leave_hook,
         };
@@ -105,7 +122,18 @@ impl ClientManager {
         }
     }
 
-    /// find a client by its address
+    /// find a client by its address, even if it is inactive
+    pub(crate) fn find_client(&self, addr: SocketAddr) -> Option<ClientHandle> {
+        self.get_client(addr).or_else(|| {
+            self.clients
+                .borrow()
+                .iter()
+                .find(|(_, (_, s))| s.ips.contains(&addr.ip()))
+                .map(|(k, _)| k as ClientHandle)
+        })
+    }
+
+    /// find an active client by its address
     pub fn get_client(&self, addr: SocketAddr) -> Option<ClientHandle> {
         // since there shouldn't be more than a handful of clients at any given
         // time this is likely faster than using a HashMap
@@ -124,9 +152,18 @@ impl ClientManager {
 
     /// get the other active clients that occupy the same part of a side
     pub(crate) fn overlapping(&self, handle: ClientHandle) -> Vec<ClientHandle> {
-        let Some((pos, range)) = self.get_pos(handle) else {
-            return vec![];
-        };
+        self.get_pos(handle)
+            .map(|(pos, range)| self.overlapping_at(handle, pos, range))
+            .unwrap_or_default()
+    }
+
+    /// get the active clients that would overlap the given one at another place
+    pub(crate) fn overlapping_at(
+        &self,
+        handle: ClientHandle,
+        pos: Position,
+        range: EdgeRange,
+    ) -> Vec<ClientHandle> {
         self.clients
             .borrow()
             .iter()
@@ -242,8 +279,104 @@ impl ClientManager {
         pos: Position,
         range: EdgeRange,
     ) -> bool {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        self.set_placement_at(handle, pos, range, now)
+    }
+
+    fn set_placement_at(
+        &self,
+        handle: ClientHandle,
+        pos: Position,
+        range: EdgeRange,
+        now: u64,
+    ) -> bool {
+        if self.get_pos(handle) == Some((pos, range)) {
+            return false;
+        }
+        let latest = self.latest_placement.get().max(self.placed_at(handle));
+        let time = now.max(latest + 1).min(MAX_PLACEMENT_TIME);
+        self.latest_placement.set(time);
+        // still has to be sent
+        self.place(handle, Placement { pos, range, time }, None)
+    }
+
+    /// Whether a placement sent by the client is newer than the one of this device.
+    pub(crate) fn is_newer_placement(&self, handle: ClientHandle, time: u64) -> bool {
+        if time > MAX_PLACEMENT_TIME {
+            log::warn!("client {handle}: ignoring placement with invalid time {time}");
+            return false;
+        }
+        self.latest_placement
+            .set(self.latest_placement.get().max(time));
+        time > self.placed_at(handle)
+    }
+
+    /// Like [`Self::set_placement`], for a placement sent by the client.
+    /// It is not sent back.
+    pub(crate) fn apply_placement(&self, handle: ClientHandle, placement: Placement) -> bool {
+        self.place(handle, placement, Some(PlacementReply::Applied))
+    }
+
+    /// the placement that the client at the given address doesn't know yet
+    pub(crate) fn unsent_placement(
+        &self,
+        handle: ClientHandle,
+        addr: SocketAddr,
+    ) -> Option<Placement> {
+        let clients = self.clients.borrow();
+        let (c, s) = clients.get(handle as usize)?;
+        // the connection can be older than the client using this handle
+        let unsent = c.placed_at != 0 && s.placement_reply.is_none() && s.ips.contains(&addr.ip());
+        unsent.then_some(Placement {
+            pos: c.pos,
+            range: c.range,
+            time: c.placed_at,
+        })
+    }
+
+    /// Whether to connect for sending the placement. Inactive clients get it
+    /// with the first connection after they are activated.
+    pub(crate) fn has_unsent_placement(&self, handle: ClientHandle) -> bool {
+        self.clients
+            .borrow()
+            .get(handle as usize)
+            .is_some_and(|(c, s)| s.active && c.placed_at != 0 && s.placement_reply.is_none())
+    }
+
+    pub(crate) fn set_placement_reply(
+        &self,
+        handle: ClientHandle,
+        time: u64,
+        reply: PlacementReply,
+    ) {
+        // it may have been moved again in the meantime
+        if self.placed_at(handle) == time {
+            self.update_connection(handle, |s| s.placement_reply = Some(reply));
+        }
+    }
+
+    fn placed_at(&self, handle: ClientHandle) -> u64 {
+        self.clients
+            .borrow()
+            .get(handle as usize)
+            .map_or(0, |(c, _)| c.placed_at)
+    }
+
+    fn place(
+        &self,
+        handle: ClientHandle,
+        Placement { pos, range, time }: Placement,
+        reply: Option<PlacementReply>,
+    ) -> bool {
         match self.clients.borrow_mut().get_mut(handle as usize) {
-            Some((c, s)) if (c.pos, c.range) != (pos, range) => {
+            Some((c, s)) => {
+                c.placed_at = time;
+                s.placement_reply = reply;
+                if (c.pos, c.range) == (pos, range) {
+                    return false;
+                }
                 log::info!(
                     "update placement {handle}: {}, {} -> {pos}, {range}",
                     c.pos,
@@ -418,6 +551,101 @@ mod tests {
         assert!(!clients.set_placement(handle, Position::Top, half));
         assert!(clients.set_placement(handle, Position::Left, half));
         assert!(clients.set_placement(handle, Position::Left, EdgeRange::FULL));
+    }
+
+    const HALF: (f64, f64) = (0., 0.5);
+
+    fn range((start, end): (f64, f64)) -> EdgeRange {
+        EdgeRange::new(start, end).unwrap()
+    }
+
+    /// a client with a known address
+    fn add_with_ip(clients: &ClientManager) -> (ClientHandle, SocketAddr) {
+        let handle = clients.add_client();
+        clients.set_fix_ips(handle, vec![[10, 0, 0, 1].into()]);
+        clients.activate_client(handle);
+        (handle, ([10, 0, 0, 1], 4242).into())
+    }
+
+    #[test]
+    fn placements_are_sent_until_answered() {
+        let clients = ClientManager::default();
+        let (handle, addr) = add_with_ip(&clients);
+        // never moved
+        assert_eq!(clients.unsent_placement(handle, addr), None);
+
+        clients.set_placement_at(handle, Position::Top, range(HALF), 100);
+        let sent = clients.unsent_placement(handle, addr).unwrap();
+        assert_eq!((sent.pos, sent.time), (Position::Top, 100));
+        // a connection to another device
+        let other = ([10, 0, 0, 2], 4242).into();
+        assert_eq!(clients.unsent_placement(handle, other), None);
+
+        // reply to an earlier one
+        clients.set_placement_reply(handle, 99, PlacementReply::Applied);
+        assert!(clients.has_unsent_placement(handle));
+        clients.set_placement_reply(handle, 100, PlacementReply::Kept);
+        assert!(!clients.has_unsent_placement(handle));
+
+        // nothing changed
+        clients.set_placement_at(handle, Position::Top, range(HALF), 200);
+        assert!(!clients.has_unsent_placement(handle));
+        clients.set_placement_at(handle, Position::Left, range(HALF), 200);
+        assert!(clients.has_unsent_placement(handle));
+    }
+
+    #[test]
+    fn the_latest_placement_is_used() {
+        let clients = ClientManager::default();
+        let (handle, addr) = add_with_ip(&clients);
+        clients.set_placement_at(handle, Position::Top, range(HALF), 100);
+        assert!(!clients.is_newer_placement(handle, 99));
+        assert!(!clients.is_newer_placement(handle, 100));
+        assert!(clients.is_newer_placement(handle, 500));
+        let received = Placement {
+            pos: Position::Left,
+            range: EdgeRange::FULL,
+            time: 500,
+        };
+        clients.apply_placement(handle, received);
+        assert_eq!(
+            clients.get_pos(handle),
+            Some((received.pos, received.range))
+        );
+        // not sent back
+        assert!(!clients.has_unsent_placement(handle));
+
+        // later than what it replaces, even though this clock is slow
+        clients.set_placement_at(handle, Position::Top, range(HALF), 200);
+        assert_eq!(clients.unsent_placement(handle, addr).unwrap().time, 501);
+        // also if the other placement was not applied
+        assert!(clients.is_newer_placement(handle, 900));
+        clients.set_placement_at(handle, Position::Left, range(HALF), 300);
+        assert_eq!(clients.unsent_placement(handle, addr).unwrap().time, 901);
+    }
+
+    #[test]
+    fn invalid_placement_times_are_ignored() {
+        let clients = ClientManager::default();
+        let (handle, addr) = add_with_ip(&clients);
+        assert!(!clients.is_newer_placement(handle, u64::MAX));
+        assert!(clients.is_newer_placement(handle, MAX_PLACEMENT_TIME));
+        clients.set_placement_at(handle, Position::Top, range(HALF), 100);
+        let time = clients.unsent_placement(handle, addr).unwrap().time;
+        assert_eq!(time, MAX_PLACEMENT_TIME);
+    }
+
+    #[test]
+    fn inactive_clients_are_found() {
+        let clients = ClientManager::default();
+        let (inactive, addr) = add_with_ip(&clients);
+        clients.deactivate_client(inactive);
+        assert_eq!(clients.get_client(addr), None);
+        assert_eq!(clients.find_client(addr), Some(inactive));
+        let (active, _) = add_with_ip(&clients);
+        clients.activate_client(active);
+        assert_eq!(clients.find_client(addr), Some(active));
+        assert_eq!(clients.find_client(([10, 0, 0, 2], 1).into()), None);
     }
 
     #[test]

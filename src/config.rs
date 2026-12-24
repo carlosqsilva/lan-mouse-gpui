@@ -73,6 +73,7 @@ struct TomlClient {
     port: Option<u16>,
     position: Option<Position>,
     range: Option<EdgeRange>,
+    placed_at: Option<u64>,
     activate_on_startup: Option<bool>,
     enter_hook: Option<String>,
     leave_hook: Option<String>,
@@ -229,6 +230,8 @@ pub struct ConfigClient {
     pub port: u16,
     pub pos: Position,
     pub range: EdgeRange,
+    /// see [`lan_mouse_ipc::ClientConfig::placed_at`]
+    pub placed_at: u64,
     pub active: bool,
     pub enter_hook: Option<String>,
     pub leave_hook: Option<String>,
@@ -246,6 +249,7 @@ impl From<TomlClient> for ConfigClient {
         let port = toml.port.unwrap_or(DEFAULT_PORT);
         let pos = toml.position.unwrap_or_default();
         let range = toml.range.unwrap_or_default();
+        let placed_at = toml.placed_at.unwrap_or_default();
         let displays = toml.displays.unwrap_or_default();
         Self {
             ips,
@@ -253,6 +257,7 @@ impl From<TomlClient> for ConfigClient {
             port,
             pos,
             range,
+            placed_at,
             active,
             enter_hook,
             leave_hook,
@@ -276,6 +281,7 @@ impl From<ConfigClient> for TomlClient {
         let position = Some(client.pos);
         let range = (!client.range.is_full()).then_some(client.range);
         let activate_on_startup = if client.active { Some(true) } else { None };
+        let placed_at = (client.placed_at != 0).then_some(client.placed_at);
         let displays = (!client.displays.is_empty()).then_some(client.displays);
         let enter_hook = client.enter_hook;
         let leave_hook = client.leave_hook;
@@ -286,6 +292,7 @@ impl From<ConfigClient> for TomlClient {
             port,
             position,
             range,
+            placed_at,
             activate_on_startup,
             enter_hook,
             leave_hook,
@@ -582,7 +589,8 @@ mod tests {
         let client = client("position = \"left\"");
         assert!(client.range.is_full());
         // not written to configurations that don't use it
-        assert_eq!(TomlClient::from(client).range, None);
+        let saved = TomlClient::from(client);
+        assert_eq!((saved.range, saved.placed_at), (None, None));
     }
 
     #[test]
@@ -606,7 +614,8 @@ mod tests {
             width: 1728,
             height: 1117,
         };
-        let mut known = client("range = [-0.25, 1.5]\nenter_hook = \"true\"");
+        let mut known =
+            client("range = [-0.25, 1.5]\nplaced_at = 1700000000000\nenter_hook = \"true\"");
         known.displays = vec![display(0), display(1728)];
         let config = ConfigToml {
             clients: Some(vec![known.into()]),

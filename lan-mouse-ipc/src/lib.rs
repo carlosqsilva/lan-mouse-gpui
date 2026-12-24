@@ -159,6 +159,10 @@ pub struct ClientConfig {
     /// part of the side at `pos` that is occupied by the client
     #[serde(default)]
     pub range: EdgeRange,
+    /// When it was placed there, in milliseconds. 0 if it was never moved.
+    /// The latest change is used on both devices.
+    #[serde(default)]
+    pub placed_at: u64,
     /// enter hook
     pub cmd: Option<String>,
     /// leave hook
@@ -173,6 +177,7 @@ impl Default for ClientConfig {
             fix_ips: Default::default(),
             pos: Default::default(),
             range: Default::default(),
+            placed_at: 0,
             cmd: None,
             leave_cmd: None,
         }
@@ -180,6 +185,17 @@ impl Default for ClientConfig {
 }
 
 pub type ClientHandle = u64;
+
+/// What a client did with the information that it was moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlacementReply {
+    /// this device is at the matching place there
+    Applied,
+    /// another device is at that place, so it kept its own arrangement
+    Kept,
+    /// this device is not one of its clients
+    Unknown,
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientState {
@@ -212,6 +228,9 @@ pub struct ClientState {
     /// last known geometry of its displays, empty until it was connected once
     /// or if the peer is on an older build
     pub displays: Vec<DisplayGeometry>,
+    /// reply to the current placement, `None` if it still has to be sent
+    #[serde(default)]
+    pub placement_reply: Option<PlacementReply>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
