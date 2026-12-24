@@ -57,21 +57,24 @@ ask_action() {
 
 # Prints the address and checksum of the file $1 in the newest release that
 # has it. Builds of the main branch are only used if there is no stable one.
+# GitHub does not list them by date.
 find_asset() {
-    for query in releases/latest 'releases?per_page=10'; do
+    for query in releases/latest 'releases?per_page=30'; do
         # shellcheck disable=SC2020 # one character per line break
         fetch "https://api.github.com/repos/$REPO/$query" 2>/dev/null |
             tr ',{}' '\n\n\n' |
             awk -F '"' -v name="$1" '
+                $2 == "published_at" { date = $4 }
                 $2 == "digest" { digest = $4 }
                 $2 == "browser_download_url" {
                     n = split($4, path, "/")
-                    if (!found && path[n] == name) {
-                        print $4, digest
-                        found = 1
+                    if (path[n] == name && date > newest) {
+                        newest = date
+                        asset = $4 " " digest
                     }
                     digest = ""
-                }' |
+                }
+                END { if (asset) print asset }' |
             grep . && return
     done
     return 1
