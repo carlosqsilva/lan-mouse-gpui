@@ -22,6 +22,10 @@ mod macos;
 mod dummy;
 mod error;
 
+/// accumulates high-resolution scroll deltas into whole steps
+#[cfg(target_os = "macos")]
+mod scroll_accumulator;
+
 pub type EmulationHandle = u64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
