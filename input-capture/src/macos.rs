@@ -1,5 +1,5 @@
 use super::{
-    Capture, CaptureError, CaptureEvent, EdgePoint, Exits, Position,
+    Capture, CaptureError, CaptureEvent, Displays, EdgePoint, Exits, Position,
     error::MacosCaptureCreationError,
 };
 use async_trait::async_trait;
@@ -76,6 +76,8 @@ struct InputCaptureState {
     bounds: Bounds,
     /// geometry of the active displays
     displays: Vec<Display>,
+    /// reports changes of `displays`
+    report_displays: Displays,
     /// current state of modifier keys
     modifier_state: XMods,
 }
@@ -91,7 +93,7 @@ enum ProducerEvent {
 }
 
 impl InputCaptureState {
-    fn new(exits: Exits) -> Result<Self, MacosCaptureCreationError> {
+    fn new(exits: Exits, report_displays: Displays) -> Result<Self, MacosCaptureCreationError> {
         let mut res = Self {
             active_clients: Lazy::new(HashSet::new),
             exits,
@@ -99,6 +101,7 @@ impl InputCaptureState {
             enter_position: None,
             bounds: Bounds::default(),
             displays: vec![],
+            report_displays,
             modifier_state: Default::default(),
         };
         res.update_bounds()?;
@@ -152,6 +155,7 @@ impl InputCaptureState {
                 height: bounds.size.height.round() as u32,
             })
             .collect();
+        self.report_displays.set(&self.displays);
         // start from scratch, otherwise the bounds never shrink again
         // after a display was removed
         if let Some(bounds) = Bounds::enclosing(active_ids.iter().map(|d| {
@@ -725,10 +729,13 @@ pub struct MacOSInputCapture {
 }
 
 impl MacOSInputCapture {
-    pub async fn new(exits: Exits) -> Result<Self, MacosCaptureCreationError> {
+    pub(crate) async fn new(
+        exits: Exits,
+        displays: Displays,
+    ) -> Result<Self, MacosCaptureCreationError> {
         request_macos_capture_permissions()?;
 
-        let state = Arc::new(Mutex::new(InputCaptureState::new(exits)?));
+        let state = Arc::new(Mutex::new(InputCaptureState::new(exits, displays)?));
         let (event_tx, event_rx) = mpsc::channel(32);
         let (notify_tx, mut notify_rx) = mpsc::channel(32);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();

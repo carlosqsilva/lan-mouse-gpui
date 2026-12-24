@@ -7,7 +7,7 @@ use std::{
 
 use futures::StreamExt;
 use input_capture::{
-    CaptureError, CaptureEvent, CaptureHandle, EdgePoint, EdgeRange, InputCapture,
+    CaptureError, CaptureEvent, CaptureHandle, DisplayGeometry, EdgePoint, EdgeRange, InputCapture,
     InputCaptureError, Position, WindowIdentifier,
 };
 use input_event::{Event, KeyboardEvent, scancode};
@@ -46,6 +46,8 @@ pub(crate) enum ICaptureEvent {
     /// remote `Leave`, explicit `Release` request, send
     /// failure, or destroy of the active capture).
     ClientLeft(u64),
+    /// the displays of this device are known or changed
+    Displays(Vec<DisplayGeometry>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,8 +337,18 @@ impl CaptureTask {
         &mut self,
         capture: &mut InputCapture,
     ) -> Result<(), InputCaptureError> {
+        let mut displays = capture.displays();
+        // report the current ones as well
+        displays.mark_changed();
         loop {
             tokio::select! {
+                Ok(()) = displays.changed() => {
+                    let displays = displays.borrow_and_update().clone();
+                    // empty if not known yet
+                    if !displays.is_empty() {
+                        self.event_tx.send(ICaptureEvent::Displays(displays)).expect("channel closed");
+                    }
+                }
                 event = capture.next() => match event {
                     Some(event) => self.handle_capture_event(capture, event?).await?,
                     None => return Ok(()),

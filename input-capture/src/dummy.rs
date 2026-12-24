@@ -8,7 +8,15 @@ use futures_core::Stream;
 use input_event::PointerEvent;
 use tokio::time::{self, Instant, Interval};
 
-use super::{Capture, CaptureError, CaptureEvent, EdgePoint, Position};
+use super::{Capture, CaptureError, CaptureEvent, DisplayGeometry, Displays, EdgePoint, Position};
+
+/// lets the frontend arrange clients without real input
+const DISPLAY: DisplayGeometry = DisplayGeometry {
+    x: 0,
+    y: 0,
+    width: 1920,
+    height: 1080,
+};
 
 pub struct DummyInputCapture {
     start: Option<Instant>,
@@ -17,18 +25,13 @@ pub struct DummyInputCapture {
 }
 
 impl DummyInputCapture {
-    pub fn new() -> Self {
+    pub(crate) fn new(displays: &Displays) -> Self {
+        displays.set(&[DISPLAY]);
         Self {
             start: None,
             interval: time::interval(Duration::from_millis(1)),
             offset: (0, 0),
         }
-    }
-}
-
-impl Default for DummyInputCapture {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

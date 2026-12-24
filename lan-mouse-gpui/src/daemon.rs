@@ -298,6 +298,7 @@ impl Daemon {
             FrontendEvent::DeviceConnected { .. }
             | FrontendEvent::DeviceEntered { .. }
             | FrontendEvent::IncomingDisconnected(_)
+            | FrontendEvent::Displays(_)
             | FrontendEvent::ConnectionAttempt { .. } => {}
         }
     }

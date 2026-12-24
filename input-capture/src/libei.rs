@@ -45,7 +45,7 @@ use input_event::{
 use crate::{CaptureEvent, WindowIdentifier};
 
 use super::{
-    Capture as LanMouseInputCapture, Exits, Position,
+    Capture as LanMouseInputCapture, Displays, Exits, Position,
     error::{CaptureError, LibeiCaptureCreationError},
 };
 
@@ -177,16 +177,27 @@ fn select_barriers(
     (barriers, pos_for_barrier)
 }
 
+async fn get_zones(
+    input_capture: &InputCapture,
+    session: &Session<InputCapture>,
+) -> Result<Zones, ashpd::Error> {
+    input_capture
+        .zones(session, Default::default())
+        .await?
+        .response()
+}
+
+fn to_displays(zones: &Zones) -> Vec<Display> {
+    zones.regions().iter().map(to_display).collect()
+}
+
 async fn update_barriers(
     input_capture: &InputCapture,
     session: &Session<InputCapture>,
     active_clients: &[Position],
     next_barrier_id: &mut NonZeroU32,
 ) -> Result<(Vec<ICBarrier>, HashMap<BarrierID, Position>, Vec<Display>), ashpd::Error> {
-    let zones = input_capture
-        .zones(session, Default::default())
-        .await?
-        .response()?;
+    let zones = get_zones(input_capture, session).await?;
     log::debug!("zones: {zones:?}");
 
     let (barriers, id_map) = select_barriers(&zones, active_clients, next_barrier_id);
@@ -204,7 +215,7 @@ async fn update_barriers(
         .await?;
     let response = response.response()?;
     log::debug!("{response:?}");
-    let displays = zones.regions().iter().map(to_display).collect();
+    let displays = to_displays(&zones);
     Ok((barriers, id_map, displays))
 }
 
@@ -270,9 +281,17 @@ impl LibeiInputCapture {
     pub async fn new(
         window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
         exits: Exits,
+        displays: Displays,
     ) -> std::result::Result<Self, LibeiCaptureCreationError> {
         let input_capture = InputCapture::new().await?;
-        let first_session = Some(create_session(&input_capture, window_identifier.clone()).await?);
+        let first_session = create_session(&input_capture, window_identifier.clone()).await?;
+
+        // barriers, which need the zones as well, are only set up once there is a client
+        match get_zones(&input_capture, &first_session.0).await {
+            Ok(zones) => displays.set(&to_displays(&zones)),
+            Err(e) => log::warn!("could not get the displays: {e}"),
+        }
+        let first_session = Some(first_session);
 
         let (event_tx, event_rx) = mpsc::channel(1);
         let (notify_capture, notify_rx) = mpsc::channel(1);
@@ -289,6 +308,7 @@ impl LibeiInputCapture {
             cancellation_token.clone(),
             window_identifier,
             exits,
+            displays,
         );
         let capture_task = tokio::task::spawn_local(capture);
 
@@ -315,6 +335,7 @@ async fn do_capture(
     cancellation_token: CancellationToken,
     window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
     exits: Exits,
+    report_displays: Displays,
 ) -> Result<(), CaptureError> {
     let mut session = session.map(|s| s.0);
 
@@ -375,6 +396,7 @@ async fn do_capture(
                 &notify_release,
                 (cancel_session.clone(), cancel_update.clone()),
                 &exits,
+                &report_displays,
             );
 
             let (capture_result, ()) = tokio::join!(capture_session, handle_session_update_request);
@@ -420,6 +442,7 @@ async fn do_capture_session(
     notify_release: &Release,
     cancel: (CancellationToken, CancellationToken),
     exits: &Exits,
+    report_displays: &Displays,
 ) -> Result<(), CaptureError> {
     let (cancel_session, cancel_update) = cancel;
     // current client
@@ -431,6 +454,7 @@ async fn do_capture_session(
     // set barriers
     let (barriers, pos_for_barrier_id, displays) =
         update_barriers(input_capture, session, active_clients, next_barrier_id).await?;
+    report_displays.set(&displays);
 
     log::debug!("enabling session");
     input_capture.enable(session, Default::default()).await?;

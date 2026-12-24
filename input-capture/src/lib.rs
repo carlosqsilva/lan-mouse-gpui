@@ -8,11 +8,12 @@ use std::{
 use async_trait::async_trait;
 use futures::StreamExt;
 use futures_core::Stream;
+use tokio::sync::watch;
 
 use input_event::{Event, KeyboardEvent, scancode};
 
 pub use error::{CaptureCreationError, CaptureError, InputCaptureError};
-pub use input_event::geometry::{EdgePoint, EdgeRange, Position};
+pub use input_event::geometry::{Display as DisplayGeometry, EdgePoint, EdgeRange, Position};
 
 pub mod error;
 
@@ -107,6 +108,23 @@ impl Exits {
     }
 }
 
+/// Lets backends report the geometry of the displays, whenever they learn it.
+#[derive(Clone, Debug, Default)]
+struct Displays(watch::Sender<Vec<DisplayGeometry>>);
+
+impl Displays {
+    fn set(&self, displays: &[DisplayGeometry]) {
+        self.0.send_if_modified(|current| {
+            let changed = current != displays;
+            if changed {
+                log::debug!("displays: {displays:?}");
+                *current = displays.to_vec();
+            }
+            changed
+        });
+    }
+}
+
 pub struct InputCapture {
     /// capture backend
     capture: Box<dyn Capture>,
@@ -118,6 +136,8 @@ pub struct InputCapture {
     id_map: HashMap<CaptureHandle, Position>,
     /// parts of the sides that are captured
     exits: Exits,
+    /// geometry of the displays, as reported by the backend
+    displays: Displays,
     /// captures at the point where the cursor left, these receive the input
     active: Vec<CaptureHandle>,
     /// pending events
@@ -209,20 +229,27 @@ impl InputCapture {
         window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
     ) -> Result<Self, CaptureCreationError> {
         let exits = Exits::default();
-        let capture = create(backend, window_identifier, &exits).await?;
-        Ok(Self::with_capture(capture, exits))
+        let displays = Displays::default();
+        let capture = create(backend, window_identifier, &exits, &displays).await?;
+        Ok(Self::with_capture(capture, exits, displays))
     }
 
-    fn with_capture(capture: Box<dyn Capture>, exits: Exits) -> Self {
+    fn with_capture(capture: Box<dyn Capture>, exits: Exits, displays: Displays) -> Self {
         Self {
             capture,
             exits,
+            displays,
             active: Default::default(),
             id_map: Default::default(),
             pending: Default::default(),
             position_map: Default::default(),
             pressed_keys: HashSet::new(),
         }
+    }
+
+    /// The displays that make up the sides, empty until they are known.
+    pub fn displays(&self) -> watch::Receiver<Vec<DisplayGeometry>> {
+        self.displays.0.subscribe()
     }
 
     /// check whether the given keys are pressed
@@ -296,17 +323,19 @@ async fn create_backend(
     backend: Backend,
     _window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
     _exits: &Exits,
+    displays: &Displays,
 ) -> Result<Box<dyn Capture>, CaptureCreationError> {
     match backend {
         #[cfg(libei)]
         Backend::InputCapturePortal => Ok(Box::new(
-            libei::LibeiInputCapture::new(_window_identifier, _exits.clone()).await?,
+            libei::LibeiInputCapture::new(_window_identifier, _exits.clone(), displays.clone())
+                .await?,
         )),
         #[cfg(target_os = "macos")]
         Backend::MacOs => Ok(Box::new(
-            macos::MacOSInputCapture::new(_exits.clone()).await?,
+            macos::MacOSInputCapture::new(_exits.clone(), displays.clone()).await?,
         )),
-        Backend::Dummy => Ok(Box::new(dummy::DummyInputCapture::new())),
+        Backend::Dummy => Ok(Box::new(dummy::DummyInputCapture::new(displays))),
     }
 }
 
@@ -314,9 +343,10 @@ async fn create(
     backend: Option<Backend>,
     window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
     exits: &Exits,
+    displays: &Displays,
 ) -> Result<Box<dyn Capture>, CaptureCreationError> {
     if let Some(backend) = backend {
-        let b = create_backend(backend, window_identifier, exits).await;
+        let b = create_backend(backend, window_identifier, exits, displays).await;
         if b.is_ok() {
             log::info!("using capture backend: {backend}");
         }
@@ -329,7 +359,7 @@ async fn create(
         #[cfg(target_os = "macos")]
         Backend::MacOs,
     ] {
-        match create_backend(backend, window_identifier.clone(), exits).await {
+        match create_backend(backend, window_identifier.clone(), exits, displays).await {
             Ok(b) => {
                 log::info!("using capture backend: {backend}");
                 return Ok(b);
@@ -390,8 +420,11 @@ mod tests {
         fraction: Option<f64>,
     ) -> Vec<CaptureHandle> {
         let events = [(pos, CaptureEvent::Begin { fraction }), (pos, MOTION)];
-        let mut capture =
-            InputCapture::with_capture(Box::new(Replay(events.into())), Exits::default());
+        let mut capture = InputCapture::with_capture(
+            Box::new(Replay(events.into())),
+            Exits::default(),
+            Displays::default(),
+        );
         for &(id, pos, range) in clients {
             capture
                 .create(id, pos, range.try_into().unwrap())
