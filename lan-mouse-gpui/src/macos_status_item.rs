@@ -115,7 +115,17 @@ unsafe fn set_button_image(button: Id) {
 }
 
 unsafe fn load_menubar_template() -> Option<Id> {
-    load_resource_image(c"menubar-template", c"png", MENUBAR_ICON_SIZE)
+    let bundle = msg_send_id(class(c"NSBundle"), sel(c"mainBundle"));
+    if bundle.is_null() {
+        return None;
+    }
+    // also finds the images for other resolutions
+    let image = msg_send_id_id(
+        bundle,
+        sel(c"imageForResource:"),
+        nsstring(c"MenuBarIconTemplate"),
+    );
+    (!image.is_null()).then_some(image)
 }
 
 unsafe fn load_app_icon() -> Option<Id> {

@@ -1,7 +1,5 @@
 //! Build and packaging tasks, run with `cargo xtask <command>`.
 
-mod icon;
-
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -12,12 +10,14 @@ use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, MetadataCommand};
 use clap::{Parser, Subcommand};
 
-/// Where `[package.metadata.bundle]` in Cargo.toml expects the macOS icon. This
-/// is relative to the workspace root, not to the cargo target directory.
-/// cargo-bundle uses the first SVG that exists, so it has to be listed before
-/// the app SVG, which the Linux packages fall back to.
-const MACOS_SVG: &str = "target/icon-macos.svg";
-const SVG: &str = "resources/de.feschber.LanMouse.svg";
+/// Contains `AppIcon.icns`, which is drawn for each size, while cargo-bundle
+/// scales the Linux icon that is listed in Cargo.toml.
+const MACOS_RESOURCES: &str = "resources/macos";
+const MENUBAR_IMAGES: [&str; 3] = [
+    "MenuBarIconTemplate.png",
+    "MenuBarIconTemplate@2x.png",
+    "MenuBarIconTemplate@3x.png",
+];
 const APP_NAME: &str = "Lan Mouse.app";
 const EXECUTABLE: &str = "lan-mouse";
 
@@ -30,22 +30,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Task {
-    /// Build the macOS app bundle: generate the icon, run `cargo bundle` and
-    /// sign it.
+    /// Build the macOS app bundle: run `cargo bundle`, add the icons and sign
+    /// it.
     BundleMacos {
         /// Build in release mode.
         #[arg(long)]
         release: bool,
-    },
-    /// Generate the macOS icon (.svg) and, next to it, the menu bar template
-    /// image (menubar-template.png) from the app SVG.
-    Icon {
-        /// The SVG to start from [default: the Lan Mouse icon].
-        #[arg(long)]
-        svg: Option<PathBuf>,
-        /// The macOS icon to write [default: target/icon-macos.svg].
-        #[arg(long)]
-        out: Option<PathBuf>,
     },
 }
 
@@ -57,18 +47,13 @@ fn main() -> Result<()> {
             if !cfg!(target_os = "macos") {
                 bail!("bundle-macos only runs on macOS");
             }
-            icon::make(&root.join(SVG), &root.join(MACOS_SVG))?;
             cargo_bundle(&root, release)?;
             let exec_path = bundle_executable(&root, release)?;
             let app = app_bundle(&exec_path)?;
             check_libraries(&exec_path)?;
-            move_menubar_image(app)?;
+            add_icons(&root.join(MACOS_RESOURCES), &app.join("Contents/Resources"))?;
             sign(app)
         }
-        Task::Icon { svg, out } => icon::make(
-            &svg.unwrap_or_else(|| root.join(SVG)),
-            &out.unwrap_or_else(|| root.join(MACOS_SVG)),
-        ),
     }
 }
 
@@ -109,17 +94,30 @@ fn app_bundle(exec_path: &Path) -> Result<&Path> {
         .context("the executable is not in an app bundle")
 }
 
-/// cargo-bundle keeps the source path of resources, but the app looks for the
-/// menu bar image directly in `Contents/Resources`.
-fn move_menubar_image(app: &Path) -> Result<()> {
-    let resources = app.join("Contents/Resources");
-    let nested = resources.join("target");
-    fs::rename(
-        nested.join("menubar-template.png"),
-        resources.join("menubar-template.png"),
-    )
-    .context("moving the menu bar image")?;
-    fs::remove_dir(&nested).with_context(|| format!("removing {}", nested.display()))
+/// Adds the menu bar images and replaces the app icon. That keeps the name
+/// chosen by cargo-bundle, which is also in the `Info.plist`.
+fn add_icons(source: &Path, resources: &Path) -> Result<()> {
+    let mut icons = Vec::new();
+    for entry in
+        fs::read_dir(resources).with_context(|| format!("reading {}", resources.display()))?
+    {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "icns")
+        {
+            icons.push(path);
+        }
+    }
+    let [icon] = &icons[..] else {
+        bail!("expected one app icon in the bundle, found {icons:?}");
+    };
+    fs::copy(source.join("AppIcon.icns"), icon).context("copying the app icon")?;
+    for name in MENUBAR_IMAGES {
+        fs::copy(source.join(name), resources.join(name))
+            .with_context(|| format!("copying {name}"))?;
+    }
+    Ok(())
 }
 
 /// Signs the bundle ad hoc: without a certificate, but with its identifier,
@@ -191,6 +189,20 @@ fn run(cmd: &mut Command) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icons_are_put_into_the_bundle() {
+        let dir = env::temp_dir().join(format!("lan-mouse-xtask-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Lan Mouse.icns"), "scaled").unwrap();
+        let source = workspace_root().join(MACOS_RESOURCES);
+        add_icons(&source, &dir).unwrap();
+
+        let icon = fs::read(dir.join("Lan Mouse.icns")).unwrap();
+        assert_eq!(icon, fs::read(source.join("AppIcon.icns")).unwrap());
+        assert!(MENUBAR_IMAGES.iter().all(|name| dir.join(name).exists()));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn only_system_libraries_are_allowed() {

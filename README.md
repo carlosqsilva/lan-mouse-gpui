@@ -86,9 +86,9 @@ For compiling, first [install the necessary dependencies](#dependencies--compili
 # install lan-mouse (replace path/to/ with the correct path)
 sudo cp path/to/lan-mouse /usr/local/bin/
 
-# install app icon
-sudo mkdir -p /usr/local/share/icons/hicolor/scalable/apps
-sudo cp resources/de.feschber.LanMouse.svg /usr/local/share/icons/hicolor/scalable/apps
+# install app icon and tray icon
+sudo mkdir -p /usr/local/share/icons
+sudo cp -r resources/icons/hicolor /usr/local/share/icons
 
 # install desktop entry
 sudo mkdir -p /usr/local/share/applications
@@ -161,7 +161,7 @@ The `pre-commit` script runs `cargo fmt --all` (and fails if files were modified
 ```sh
 # Install dependencies
 cargo install --locked cargo-bundle
-# Create the .app bundle: generates the icon, runs `cargo bundle` and signs the app.
+# Create the .app bundle: runs `cargo bundle`, adds the icons and signs the app.
 # Pass --release for a release build.
 cargo xtask bundle-macos
 ```
