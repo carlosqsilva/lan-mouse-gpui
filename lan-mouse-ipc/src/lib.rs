@@ -15,7 +15,9 @@ use std::{
 };
 
 use input_event::geometry;
-pub use input_event::geometry::{Display as DisplayGeometry, EdgeRange, InvalidEdgeRange};
+pub use input_event::geometry::{
+    Display as DisplayGeometry, EdgeRange, InvalidEdgeRange, PRECISION, round_fraction,
+};
 use serde::{Deserialize, Serialize};
 
 mod connect;

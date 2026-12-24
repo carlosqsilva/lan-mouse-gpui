@@ -3,7 +3,7 @@
 //!
 //! Coordinates are logical pixels, relative to the primary display.
 
-use lan_mouse_ipc::{DisplayGeometry, EdgeRange, Position, side_span};
+use lan_mouse_ipc::{DisplayGeometry, EdgeRange, PRECISION, Position, round_fraction, side_span};
 
 /// shown for devices that never reported their displays
 const UNKNOWN: DisplayGeometry = DisplayGeometry {
@@ -22,11 +22,6 @@ const SIDES: [Position; 4] = [
 
 /// Part of the shorter length (side or device) that has to stay in contact.
 const MIN_CONTACT: f64 = 0.1;
-
-/// Precision of ranges. Coarse enough to hide rounding errors in the
-/// configuration, but far below a pixel.
-const PRECISION: f64 = 1. / STEPS;
-const STEPS: f64 = 1e6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -318,7 +313,7 @@ impl Slot {
     }
 
     fn placement(&self, start: f64, others: &[EdgeRange]) -> Option<Placement> {
-        let fraction = |along: f64| round((along - self.start) / (self.end - self.start));
+        let fraction = |along: f64| round_fraction((along - self.start) / (self.end - self.start));
         // rounding must not make adjacent ranges overlap
         let or_adjacent = |fraction: f64, ends: Vec<f64>| {
             ends.into_iter()
@@ -337,12 +332,6 @@ impl Slot {
             range: range.ok()?,
         })
     }
-}
-
-/// Rounds to [`PRECISION`], e.g. 0.30000000000000004 to 0.3.
-fn round(fraction: f64) -> f64 {
-    // adding 0 turns -0 into 0
-    (fraction * STEPS).round() / STEPS + 0.
 }
 
 /// Converts coordinates to those of the area where everything is shown.

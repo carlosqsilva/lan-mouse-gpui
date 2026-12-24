@@ -112,12 +112,34 @@ impl EdgeRange {
         ((fraction - self.start) / (self.end - self.start)).clamp(0., 1.)
     }
 
+    /// Where this device is, as seen from a device that occupies this range.
+    ///
+    /// That is on the opposite side. The size of the displays doesn't matter:
+    /// if the other device covers half of this side, this one is twice as long.
+    pub fn mirrored(&self) -> Self {
+        let length = self.end - self.start;
+        let (start, end) = (-self.start / length, (1. - self.start) / length);
+        // rounding could leave no part of the side
+        Self::new(round_fraction(start), round_fraction(end)).unwrap_or(Self { start, end })
+    }
+
     /// Convert a point relative to this range to a point of the side.
     /// Points past its ends are moved to the closest end.
     pub fn to_side(&self, relative: f64) -> f64 {
         (self.start + relative * (self.end - self.start))
             .clamp(self.start.max(0.), self.end.min(1.))
     }
+}
+
+/// Precision of ranges that are calculated. Coarse enough to hide rounding
+/// errors in the configuration, but far below a pixel.
+pub const PRECISION: f64 = 1. / STEPS;
+const STEPS: f64 = 1e6;
+
+/// Rounds to [`PRECISION`], e.g. 0.30000000000000004 to 0.3.
+pub fn round_fraction(fraction: f64) -> f64 {
+    // adding 0 turns -0 into 0
+    (fraction * STEPS).round() / STEPS + 0.
 }
 
 impl Default for EdgeRange {
@@ -383,6 +405,36 @@ mod tests {
         let above = EdgeRange::new(-1., 0.5).unwrap();
         let below = EdgeRange::new(0.5, 2.).unwrap();
         assert!(!above.overlaps(&below) && above.overlaps(&range));
+    }
+
+    #[test]
+    fn mirrored_ranges() {
+        let range = |start, end| EdgeRange::new(start, end).unwrap();
+        assert_eq!(EdgeRange::FULL.mirrored(), EdgeRange::FULL);
+        assert_eq!(range(0., 0.5).mirrored(), range(0., 2.));
+        assert_eq!(range(0.5, 1.).mirrored(), range(-1., 1.));
+        assert_eq!(range(-0.5, 1.5).mirrored(), range(0.25, 0.75));
+
+        for range in [
+            range(0.1, 0.8),
+            range(-0.327023, 0.413718),
+            range(0.9, 2.5),
+            range(0., 0.675),
+        ] {
+            let mirrored = range.mirrored();
+            // both devices agree on where the cursor crosses
+            for fraction in [0.05, 0.3, 0.95] {
+                if range.contains(fraction) {
+                    let other = range.to_relative(fraction);
+                    assert!((mirrored.to_relative(other) - fraction).abs() < 1e-5);
+                }
+            }
+            let twice = mirrored.mirrored();
+            assert!((twice.start - range.start).abs() < 1e-5);
+            assert!((twice.end - range.end).abs() < 1e-5);
+        }
+        // not next to the side any more after rounding
+        assert!(range(-1., 1e-9).mirrored().start < 1.);
     }
 
     #[test]
