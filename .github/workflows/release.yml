@@ -17,206 +17,63 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  linux-release-build:
-    runs-on: ubuntu-22.04
-    steps:
-    - uses: actions/checkout@v6
-    - name: install dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install libx11-dev libxtst-dev
-        sudo apt-get install libadwaita-1-dev libgtk-4-dev
-    - name: Release Build
-      run: |
-        cargo build --release
-        cp target/release/lan-mouse lan-mouse-linux-x86_64
-    - name: Install cargo bundle
-      run: cargo install --locked cargo-bundle
-    - name: Bundle
-      run: |
-        cargo bundle --release
-    - name: Upload build artifact
-      uses: actions/upload-artifact@v6
-      with:
-        name: lan-mouse-linux-x86_64
-        path: |
-          lan-mouse-linux-x86_64
-          target/release/bundle/deb/lan-mouse_*.deb
-          target/release/bundle/appimage/lan-mouse_*.AppImage
-
-  linux-arm64-release-build:
-    runs-on: ubuntu-22.04-arm
-    steps:
-    - uses: actions/checkout@v6
-    - name: install dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install libx11-dev libxtst-dev
-        sudo apt-get install libadwaita-1-dev libgtk-4-dev
-    - name: Release Build
-      run: |
-        cargo build --release
-        cp target/release/lan-mouse lan-mouse-linux-arm64
-    - name: Install cargo bundle
-      run: cargo install --locked cargo-bundle
-    - name: Bundle
-      run: |
-        cargo bundle --release
-    - name: Upload build artifact
-      uses: actions/upload-artifact@v6
-      with:
-        name: lan-mouse-linux-arm64
-        path: |
-          lan-mouse-linux-arm64
-          target/release/bundle/deb/lan-mouse_*.deb
-          target/release/bundle/appimage/lan-mouse_*.AppImage
-
-  windows-release-build:
-    runs-on: windows-latest
-    steps:
-    - uses: actions/setup-python@v5
-      with:
-        python-version: '3.11'
-    # needed for cache restore
-    - name: create gtk dir
-      run: mkdir C:\gtk-build\gtk\x64\release
-    - uses: actions/cache@v3
-      id: cache
-      with:
-        path: c:/gtk-build/gtk/x64/release/**
-        key: gtk-windows-icons-build
-        restore-keys: gtk-windows-icons-build
-    - name: Update path
-      run: |
-        echo "PKG_CONFIG=C:\gtk-build\gtk\x64\release\bin\pkgconf.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-        echo "C:\pkg-config-lite-0.28-1\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-        echo "C:\gtk-build\gtk\x64\release\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-        echo $env:GITHUB_PATH
-        echo $env:PATH
-    - name: Install dependencies
-      if: steps.cache.outputs.cache-hit != 'true'
-      run: |
-        # choco install msys2
-        # choco install visualstudio2022-workload-vctools
-        # choco install pkgconfiglite
-        py -m venv .venv
-        .venv\Scripts\activate.ps1
-        py -m pip install gvsbuild
-        # see https://github.com/wingtk/gvsbuild/pull/1004
-        Move-Item "C:\Program Files\Git\usr\bin" "C:\Program Files\Git\usr\notbin"
-        Move-Item "C:\Program Files\Git\bin" "C:\Program Files\Git\notbin"
-        gvsbuild build --vs-ver=vs2026 --msys-dir=C:\msys64 gtk4 libadwaita librsvg adwaita-icon-theme
-        Move-Item "C:\Program Files\Git\usr\notbin" "C:\Program Files\Git\usr\bin"
-        Move-Item "C:\Program Files\Git\notbin" "C:\Program Files\Git\bin"
-    - uses: actions/checkout@v6
-    - name: Release Build
-      run: cargo build --release
-    - name: Create Archive
-      run: |
-        mkdir "lan-mouse-windows"
-        Get-Childitem -Path "C:\\gtk-build\\gtk\\x64\\release\\bin\\*.dll" -File -Recurse | Copy-Item -Destination "lan-mouse-windows"
-        Copy-Item -Path "target\release\lan-mouse.exe" -Destination "lan-mouse-windows"
-        Compress-Archive -Path "lan-mouse-windows\*" -DestinationPath lan-mouse-windows-x86_64.zip
-    - name: Upload build artifact
-      uses: actions/upload-artifact@v6
-      with:
-        name: lan-mouse-windows-x86_64
-        path: lan-mouse-windows-x86_64.zip
-    - name: Build installer
-      run: cargo xtask bundle-windows --release
-    - name: Upload installer
-      uses: actions/upload-artifact@v6
-      with:
-        name: lan-mouse-windows-setup
-        path: target/release/bundle/windows/lan-mouse-setup-x86_64.exe
-        if-no-files-found: error
-
-  macos-release-build:
-    # Build against conda-forge's GTK stack rather than Homebrew's: Homebrew's
-    # libraries require the macOS version of the runner, conda-forge's run on
-    # much older ones, and Homebrew no longer ships x86_64 bottles.
-    name: macos-release-build (${{ matrix.name }})
-    runs-on: macos-latest
+  linux:
+    name: linux-${{ matrix.arch }}
+    # an old release, to support systems with an older glibc
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: intel
-            arch: x86_64
-            target: x86_64-apple-darwin
-            conda-platform: osx-64
-          - name: arm64
-            arch: arm64
-            target: aarch64-apple-darwin
-            conda-platform: osx-arm64
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
     env:
-      ARCH: ${{ matrix.arch }}
-      TARGET: ${{ matrix.target }}
-      BUNDLE: target/${{ matrix.target }}/release/bundle/osx
-      ZIP: lan-mouse-macos-${{ matrix.name }}.zip
+      NAME: lan-mouse-linux-${{ matrix.arch }}
     steps:
     - uses: actions/checkout@v6
-    - name: Install host tools
-      # arm64 pkg-config, resource and schema compilation, plus glib for the
-      # Intel build's build scripts, which link gio on the host
-      run: brew install pkgconf glib
-    - name: Install Rosetta
-      if: matrix.arch == 'x86_64'
-      # x86_64 post-link scripts in conda packages and the smoke test need it
-      run: softwareupdate --install-rosetta --agree-to-license
-    - name: Install GTK from conda-forge
-      env:
-        CONDA_PLATFORM: ${{ matrix.conda-platform }}
+    - name: Install dependencies
       run: |
-        mkdir -p "$RUNNER_TEMP/micromamba"
-        curl -Ls https://micro.mamba.pm/api/micromamba/osx-arm64/latest \
-          | tar -xj -C "$RUNNER_TEMP/micromamba" bin/micromamba
-        GTK_PREFIX="$RUNNER_TEMP/gtk-$ARCH"
-        # zlib and expat only add zlib.pc / expat.pc (libzlib and libexpat
-        # ship just the dylibs); gio-2.0, cairo and fontconfig require them.
-        # libintl-devel adds the unversioned libintl.dylib for glib's -lintl.
-        "$RUNNER_TEMP/micromamba/bin/micromamba" create --yes \
-          --root-prefix "$RUNNER_TEMP/micromamba" --prefix "$GTK_PREFIX" \
-          --platform "$CONDA_PLATFORM" --channel conda-forge --override-channels \
-          gtk4 libadwaita librsvg zlib expat libintl-devel
-        echo "GTK_PREFIX=$GTK_PREFIX" >> "$GITHUB_ENV"
-        # Builds for $TARGET only look at the conda .pc files, never
-        # Homebrew's. When cross-compiling, build scripts (glib-build-tools
-        # pulls in gio for lan-mouse-gtk's) are built for the arm64 host, so
-        # they keep using Homebrew's glib.
-        echo "PKG_CONFIG_LIBDIR_${TARGET//-/_}=$GTK_PREFIX/lib/pkgconfig:$GTK_PREFIX/share/pkgconfig" >> "$GITHUB_ENV"
-        echo "PKG_CONFIG_ALLOW_CROSS=1" >> "$GITHUB_ENV"
-    - name: Release Build
+        sudo apt-get update
+        sudo apt-get install libfontconfig-dev libxkbcommon-dev
+    - name: Install cargo bundle
+      run: cargo install --locked cargo-bundle
+    - name: Build
+      # builds the binary as well
       run: |
-        rustup target add "$TARGET"
-        # In the native arm64 build, build scripts link conda's libraries too,
-        # whose install names are relative to an rpath they do not have. This
-        # has to be exported in the script: macOS strips DYLD_* variables when
-        # starting bash.
-        export DYLD_FALLBACK_LIBRARY_PATH="$GTK_PREFIX/lib:/usr/local/lib:/usr/lib"
-        cargo build --release --target "$TARGET"
+        cargo bundle --release --format appimage
+        cp target/release/lan-mouse "$NAME"
+        cp target/release/bundle/appimage/lan-mouse_*.AppImage "$NAME.AppImage"
+    - name: Check
+      run: |
+        "./$NAME" --version
+        "./$NAME.AppImage" --appimage-extract-and-run --version
+    - name: Upload build artifact
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ env.NAME }}
+        path: |
+          ${{ env.NAME }}
+          ${{ env.NAME }}.AppImage
+
+  macos:
+    name: macos-arm64
+    runs-on: macos-latest
+    env:
+      BUNDLE: target/release/bundle/osx
+      ZIP: lan-mouse-macos-arm64.zip
+    steps:
+    - uses: actions/checkout@v6
     - name: Install cargo bundle
       run: cargo install --locked cargo-bundle
     - name: Bundle
-      run: |
-        # Some build scripts run again, see above.
-        export DYLD_FALLBACK_LIBRARY_PATH="$GTK_PREFIX/lib:/usr/local/lib:/usr/lib"
-        cargo xtask bundle-macos --release --target "$TARGET" --prefix "$GTK_PREFIX"
+      run: cargo xtask bundle-macos --release
     - name: Check bundle
       run: |
-        # No library may still point into the conda prefix.
-        app="$BUNDLE/Lan Mouse.app"
-        if find "$app/Contents/MacOS" "$app/Contents/Frameworks" -type f \
-            | xargs -I{} otool -L {} | grep -F "$GTK_PREFIX"; then
-          echo "bundle still references $GTK_PREFIX" >&2
-          exit 1
-        fi
-        lipo -archs "$app/Contents/MacOS/lan-mouse" | grep -qx "$ARCH"
-        # dyld loads every linked library at startup, so this also checks
-        # the bundled libraries resolve (under Rosetta for x86_64).
-        mv "$GTK_PREFIX" "$GTK_PREFIX.hidden"
-        arch "-$ARCH" "$app/Contents/MacOS/lan-mouse" --version
-        mv "$GTK_PREFIX.hidden" "$GTK_PREFIX"
+        exe="$BUNDLE/Lan Mouse.app/Contents/MacOS/lan-mouse"
+        lipo -archs "$exe" | grep -qx arm64
+        "$exe" --version
     - name: Zip bundle
       run: |
         cd "$BUNDLE"
@@ -224,16 +81,21 @@ jobs:
     - name: Upload build artifact
       uses: actions/upload-artifact@v6
       with:
-        name: lan-mouse-macos-${{ matrix.name }}
+        name: lan-mouse-macos-arm64
         path: ${{ env.BUNDLE }}/${{ env.ZIP }}
 
   release:
     name: "Release"
-    needs: [windows-release-build, linux-release-build, linux-arm64-release-build, macos-release-build]
+    needs: [linux, macos]
     runs-on: "ubuntu-latest"
+    permissions:
+      contents: write
     steps:
     - name: Download build artifacts
       uses: actions/download-artifact@v4
+      with:
+        path: dist
+        merge-multiple: true
     - name: Get short SHA
       id: vars
       run: echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
@@ -246,17 +108,7 @@ jobs:
         name: ${{ format('{0}-{1}', github.event.inputs.name || github.ref_name, steps.vars.outputs.short_sha) }}
         prerelease: true
         generate_release_notes: true
-        files: |
-          lan-mouse-linux-x86_64/lan-mouse-linux-x86_64
-          lan-mouse-linux-x86_64/target/release/bundle/deb/lan-mouse_*.deb
-          lan-mouse-linux-x86_64/target/release/bundle/appimage/lan-mouse_*.AppImage
-          lan-mouse-linux-arm64/lan-mouse-linux-arm64
-          lan-mouse-linux-arm64/target/release/bundle/deb/lan-mouse_*.deb
-          lan-mouse-linux-arm64/target/release/bundle/appimage/lan-mouse_*.AppImage
-          lan-mouse-macos-intel/lan-mouse-macos-intel.zip
-          lan-mouse-macos-arm64/lan-mouse-macos-arm64.zip
-          lan-mouse-windows-x86_64/lan-mouse-windows-x86_64.zip
-          lan-mouse-windows-setup/lan-mouse-setup-x86_64.exe
+        files: dist/*
     - name: Create Tagged Release
       if: startsWith(github.ref, 'refs/tags/')
       uses: softprops/action-gh-release@v2
@@ -264,14 +116,4 @@ jobs:
         token: ${{ secrets.GITHUB_TOKEN }}
         name: ${{ github.ref_name }}
         generate_release_notes: true
-        files: |
-          lan-mouse-linux-x86_64/lan-mouse-linux-x86_64
-          lan-mouse-linux-x86_64/target/release/bundle/deb/lan-mouse_*.deb
-          lan-mouse-linux-x86_64/target/release/bundle/appimage/lan-mouse_*.AppImage
-          lan-mouse-linux-arm64/lan-mouse-linux-arm64
-          lan-mouse-linux-arm64/target/release/bundle/deb/lan-mouse_*.deb
-          lan-mouse-linux-arm64/target/release/bundle/appimage/lan-mouse_*.AppImage
-          lan-mouse-macos-intel/lan-mouse-macos-intel.zip
-          lan-mouse-macos-arm64/lan-mouse-macos-arm64.zip
-          lan-mouse-windows-x86_64/lan-mouse-windows-x86_64.zip
-          lan-mouse-windows-setup/lan-mouse-setup-x86_64.exe
+        files: dist/*

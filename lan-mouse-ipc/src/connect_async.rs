@@ -12,24 +12,17 @@ use tokio_stream::wrappers::LinesStream;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 
-#[cfg(windows)]
-use tokio::net::TcpStream;
-
 /// how long to wait for the service to receive all requests
 const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct AsyncFrontendEventReader {
     #[cfg(unix)]
     lines_stream: LinesStream<BufReader<ReadHalf<UnixStream>>>,
-    #[cfg(windows)]
-    lines_stream: LinesStream<BufReader<ReadHalf<TcpStream>>>,
 }
 
 pub struct AsyncFrontendRequestWriter {
     #[cfg(unix)]
     tx: WriteHalf<UnixStream>,
-    #[cfg(windows)]
-    tx: WriteHalf<TcpStream>,
 }
 
 impl Stream for AsyncFrontendEventReader {
@@ -72,10 +65,7 @@ pub async fn connect_async(
     Ok(split(stream))
 }
 
-pub(crate) fn split(
-    #[cfg(unix)] stream: UnixStream,
-    #[cfg(windows)] stream: TcpStream,
-) -> (AsyncFrontendEventReader, AsyncFrontendRequestWriter) {
+pub(crate) fn split(stream: UnixStream) -> (AsyncFrontendEventReader, AsyncFrontendRequestWriter) {
     let (rx, tx) = tokio::io::split(stream);
     let buf_reader = BufReader::new(rx);
     let lines = buf_reader.lines();
@@ -87,8 +77,8 @@ pub(crate) fn split(
 
 /// Closes the connection after the service received all requests.
 ///
-/// Just dropping it while there are unread events resets the connection on
-/// windows, which discards requests the service has not read yet.
+/// Just dropping it while there are unread events can reset the connection,
+/// which may discard requests the service has not read yet.
 pub async fn finish(
     mut reader: AsyncFrontendEventReader,
     mut writer: AsyncFrontendRequestWriter,
@@ -117,17 +107,6 @@ async fn wait_for_service() -> Result<UnixStream, ConnectionError> {
         }
         // a signaling mechanism or inotify could be used to
         // improve this
-        tokio::time::sleep(exponential_back_off(&mut duration)).await;
-    }
-}
-
-#[cfg(windows)]
-async fn wait_for_service() -> Result<TcpStream, ConnectionError> {
-    let mut duration = Duration::from_millis(10);
-    loop {
-        if let Ok(stream) = TcpStream::connect("127.0.0.1:5252").await {
-            break Ok(stream);
-        }
         tokio::time::sleep(exponential_back_off(&mut duration)).await;
     }
 }

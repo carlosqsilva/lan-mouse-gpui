@@ -5,21 +5,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use input_event::{Event, KeyboardEvent, PointerEvent};
+use input_event::{
+    Event, KeyboardEvent, PointerEvent,
+    geometry::{Display as DisplayGeometry, EdgePoint},
+};
 
 pub use self::error::{EmulationCreationError, EmulationError, InputEmulationError};
-
-#[cfg(windows)]
-mod windows;
-
-#[cfg(x11)]
-mod x11;
-
-#[cfg(wlroots)]
-mod wlroots;
-
-#[cfg(rdp)]
-mod xdg_desktop_portal;
 
 #[cfg(libei)]
 mod libei;
@@ -32,23 +23,15 @@ mod dummy;
 mod error;
 
 /// accumulates high-resolution scroll deltas into whole steps
-#[cfg(any(rdp, x11, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 mod scroll_accumulator;
 
 pub type EmulationHandle = u64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Backend {
-    #[cfg(wlroots)]
-    Wlroots,
     #[cfg(libei)]
     Libei,
-    #[cfg(rdp)]
-    Xdp,
-    #[cfg(x11)]
-    X11,
-    #[cfg(windows)]
-    Windows,
     #[cfg(target_os = "macos")]
     MacOs,
     Dummy,
@@ -57,16 +40,8 @@ pub enum Backend {
 impl Display for Backend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            #[cfg(wlroots)]
-            Backend::Wlroots => write!(f, "wlroots"),
             #[cfg(libei)]
             Backend::Libei => write!(f, "libei"),
-            #[cfg(rdp)]
-            Backend::Xdp => write!(f, "xdg-desktop-portal"),
-            #[cfg(x11)]
-            Backend::X11 => write!(f, "X11"),
-            #[cfg(windows)]
-            Backend::Windows => write!(f, "windows"),
             #[cfg(target_os = "macos")]
             Backend::MacOs => write!(f, "macos"),
             Backend::Dummy => write!(f, "dummy"),
@@ -135,11 +110,11 @@ impl Pressed {
 }
 
 /// identifies the window that portal dialogs are attached to
-#[cfg(any(libei, rdp))]
+#[cfg(libei)]
 pub use ashpd::WindowIdentifierType as WindowIdentifier;
 
 /// no portal backend available -> there is never a window to attach to
-#[cfg(not(any(libei, rdp)))]
+#[cfg(not(libei))]
 #[derive(Clone, Debug)]
 pub enum WindowIdentifier {}
 
@@ -149,18 +124,8 @@ impl InputEmulation {
         _window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
     ) -> Result<InputEmulation, EmulationCreationError> {
         let emulation: Box<dyn Emulation> = match backend {
-            #[cfg(wlroots)]
-            Backend::Wlroots => Box::new(wlroots::WlrootsEmulation::new()?),
             #[cfg(libei)]
             Backend::Libei => Box::new(libei::LibeiEmulation::new(_window_identifier).await?),
-            #[cfg(x11)]
-            Backend::X11 => Box::new(x11::X11Emulation::new()?),
-            #[cfg(rdp)]
-            Backend::Xdp => {
-                Box::new(xdg_desktop_portal::DesktopPortalEmulation::new(_window_identifier).await?)
-            }
-            #[cfg(windows)]
-            Backend::Windows => Box::new(windows::WindowsEmulation::new()?),
             #[cfg(target_os = "macos")]
             Backend::MacOs => Box::new(macos::MacOSEmulation::new()?),
             Backend::Dummy => Box::new(dummy::DummyEmulation::new()),
@@ -185,16 +150,8 @@ impl InputEmulation {
         }
 
         for backend in [
-            #[cfg(wlroots)]
-            Backend::Wlroots,
             #[cfg(libei)]
             Backend::Libei,
-            #[cfg(rdp)]
-            Backend::Xdp,
-            #[cfg(x11)]
-            Backend::X11,
-            #[cfg(windows)]
-            Backend::Windows,
             #[cfg(target_os = "macos")]
             Backend::MacOs,
             Backend::Dummy,
@@ -226,6 +183,17 @@ impl InputEmulation {
             self.emulation.consume(event, handle).await?;
         }
         Ok(())
+    }
+
+    /// Place the cursor at the edge of the screen where a client entered.
+    /// Does nothing if the display geometry is unknown.
+    pub async fn enter(&mut self, point: EdgePoint) -> Result<(), EmulationError> {
+        self.emulation.enter(point).await
+    }
+
+    /// geometry of the displays of this device, empty if unknown
+    pub fn displays(&self) -> Vec<DisplayGeometry> {
+        self.emulation.displays()
     }
 
     pub async fn create(&mut self, handle: EmulationHandle) -> bool {
@@ -285,6 +253,10 @@ trait Emulation: Send {
         event: Event,
         handle: EmulationHandle,
     ) -> Result<(), EmulationError>;
+    /// see [`InputEmulation::enter`]
+    async fn enter(&mut self, point: EdgePoint) -> Result<(), EmulationError>;
+    /// see [`InputEmulation::displays`]
+    fn displays(&self) -> Vec<DisplayGeometry>;
     async fn create(&mut self, handle: EmulationHandle);
     async fn destroy(&mut self, handle: EmulationHandle);
     async fn terminate(&mut self);
@@ -308,6 +280,12 @@ mod tests {
         ) -> Result<(), EmulationError> {
             self.0.lock().unwrap().push(event);
             Ok(())
+        }
+        async fn enter(&mut self, _: EdgePoint) -> Result<(), EmulationError> {
+            Ok(())
+        }
+        fn displays(&self) -> Vec<DisplayGeometry> {
+            Vec::new()
         }
         async fn create(&mut self, _: EmulationHandle) {}
         async fn destroy(&mut self, _: EmulationHandle) {}

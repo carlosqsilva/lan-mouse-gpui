@@ -7,8 +7,8 @@ use std::{
 
 use futures::StreamExt;
 use input_capture::{
-    CaptureError, CaptureEvent, CaptureHandle, InputCapture, InputCaptureError, Position,
-    WindowIdentifier,
+    CaptureError, CaptureEvent, CaptureHandle, DisplayGeometry, EdgePoint, EdgeRange, InputCapture,
+    InputCaptureError, Position, WindowIdentifier,
 };
 use input_event::{Event, KeyboardEvent, scancode};
 use lan_mouse_proto::ProtoEvent;
@@ -26,8 +26,8 @@ pub(crate) struct Capture {
 }
 
 pub(crate) enum ICaptureEvent {
-    /// a client was entered
-    CaptureBegin(CaptureHandle),
+    /// a client was entered, see [`CaptureEvent::Begin`] for the fraction
+    CaptureBegin(CaptureHandle, Option<f64>),
     /// capture disabled
     CaptureDisabled,
     /// capture disabled
@@ -46,6 +46,8 @@ pub(crate) enum ICaptureEvent {
     /// remote `Leave`, explicit `Release` request, send
     /// failure, or destroy of the active capture).
     ClientLeft(u64),
+    /// the displays of this device are known or changed
+    Displays(Vec<DisplayGeometry>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,18 +60,33 @@ pub(crate) enum CaptureType {
     EnterOnly,
 }
 
+/// the device that is currently controlling this one
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Controller {
+    /// side where it entered
+    pos: Position,
+    /// its capture, if it is also configured as a client
+    client: Option<CaptureHandle>,
+}
+
 #[derive(Clone, Debug)]
 enum CaptureRequest {
-    /// capture must release the mouse
-    Release,
+    /// capture must release the mouse and place it at the given point
+    Release(Option<EdgePoint>),
     /// add a capture client
-    Create(CaptureHandle, Position, CaptureType),
+    Create(CaptureHandle, Position, EdgeRange, CaptureType),
+    /// move a capture client, see [`Capture::update`]
+    Update(CaptureHandle, Position, EdgeRange),
     /// destory a capture client
     Destroy(CaptureHandle),
+    /// this device is now being controlled by another one or not anymore
+    SetController(Option<Controller>),
     /// reenable input capture
     Reenable,
     /// set release bind
     SetReleaseBind(Vec<scancode::Linux>),
+    /// connect to a client without entering it
+    Connect(CaptureHandle),
 }
 
 impl Capture {
@@ -89,6 +106,9 @@ impl Capture {
             cancellation_token: cancellation_token.clone(),
             captures: Default::default(),
             conn,
+            controller: None,
+            deferred: Default::default(),
+            enter_fraction: None,
             event_tx,
             request_rx,
             release_bind: Rc::new(RefCell::new(release_bind)),
@@ -123,11 +143,40 @@ impl Capture {
         &self,
         handle: CaptureHandle,
         pos: lan_mouse_ipc::Position,
+        range: EdgeRange,
         capture_type: CaptureType,
     ) {
         let pos = to_capture_pos(pos);
         self.request_tx
-            .send(CaptureRequest::Create(handle, pos, capture_type))
+            .send(CaptureRequest::Create(handle, pos, range, capture_type))
+            .expect("channel closed");
+    }
+
+    /// Move a capture client, if it exists. While it is entered, it only moves
+    /// to another side once it is left, as that would release the cursor.
+    pub(crate) fn update(
+        &self,
+        handle: CaptureHandle,
+        pos: lan_mouse_ipc::Position,
+        range: EdgeRange,
+    ) {
+        self.request_tx
+            .send(CaptureRequest::Update(handle, to_capture_pos(pos), range))
+            .expect("channel closed");
+    }
+
+    /// Must be called when a device starts or stops controlling this one, with
+    /// the side where it entered and its handle, if it is configured as a client.
+    pub(crate) fn set_controller(
+        &self,
+        controller: Option<(lan_mouse_ipc::Position, Option<CaptureHandle>)>,
+    ) {
+        let controller = controller.map(|(pos, client)| Controller {
+            pos: to_capture_pos(pos),
+            client,
+        });
+        self.request_tx
+            .send(CaptureRequest::SetController(controller))
             .expect("channel closed");
     }
 
@@ -137,9 +186,16 @@ impl Capture {
             .expect("channel closed");
     }
 
-    pub(crate) fn release(&self) {
+    /// connect to a client without entering it, e.g. to tell it that it was moved
+    pub(crate) fn connect(&self, handle: CaptureHandle) {
         self.request_tx
-            .send(CaptureRequest::Release)
+            .send(CaptureRequest::Connect(handle))
+            .expect("channel closed");
+    }
+
+    pub(crate) fn release(&self, target: Option<EdgePoint>) {
+        self.request_tx
+            .send(CaptureRequest::Release(target))
             .expect("channel closed");
     }
 
@@ -173,8 +229,14 @@ struct CaptureTask {
     active_client: Option<CaptureHandle>,
     backend: Option<input_capture::Backend>,
     cancellation_token: CancellationToken,
-    captures: Vec<(CaptureHandle, Position, CaptureType)>,
+    captures: Vec<(CaptureHandle, Position, EdgeRange, CaptureType)>,
     conn: LanMouseConnection,
+    /// the device that is currently controlling this one
+    controller: Option<Controller>,
+    /// Where to move the active client once it is left.
+    deferred: Option<(CaptureHandle, Position, EdgeRange)>,
+    /// where the active client was entered
+    enter_fraction: Option<f64>,
     event_tx: Sender<ICaptureEvent>,
     release_bind: Rc<RefCell<Vec<scancode::Linux>>>,
     request_rx: Receiver<CaptureRequest>,
@@ -184,18 +246,44 @@ struct CaptureTask {
 }
 
 impl CaptureTask {
-    fn add_capture(&mut self, handle: CaptureHandle, pos: Position, capture_type: CaptureType) {
-        self.captures.push((handle, pos, capture_type));
+    fn add_capture(
+        &mut self,
+        handle: CaptureHandle,
+        pos: Position,
+        range: EdgeRange,
+        capture_type: CaptureType,
+    ) {
+        self.captures.push((handle, pos, range, capture_type));
+    }
+
+    /// returns whether there is such a capture
+    fn move_capture(&mut self, handle: CaptureHandle, pos: Position, range: EdgeRange) -> bool {
+        let capture = self.captures.iter_mut().find(|(h, ..)| *h == handle);
+        if let Some((_, p, r, _)) = capture {
+            (*p, *r) = (pos, range);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Moves the client that was entered when it should have been moved.
+    fn take_deferred(&mut self) -> Option<(CaptureHandle, Position, EdgeRange)> {
+        self.deferred
+            .take_if(|(handle, ..)| self.active_client != Some(*handle))
     }
 
     fn remove_capture(&mut self, handle: CaptureHandle) {
+        self.deferred.take_if(|(h, ..)| *h == handle);
         self.captures.retain(|&(h, ..)| handle != h);
     }
 
-    fn is_default_capture_at(&self, pos: Position) -> bool {
-        self.captures
-            .iter()
-            .any(|&(_, p, t)| p == pos && t == CaptureType::Default)
+    fn is_default_capture_at(&self, pos: Position, fraction: Option<f64>) -> bool {
+        // same default as in [`InputCapture`]
+        let fraction = fraction.unwrap_or(0.5);
+        self.captures.iter().any(|&(_, p, range, t)| {
+            p == pos && range.contains(fraction) && t == CaptureType::Default
+        })
     }
 
     fn get_pos(&self, handle: CaptureHandle) -> Position {
@@ -206,12 +294,20 @@ impl CaptureTask {
             .1
     }
 
-    fn get_type(&self, handle: CaptureHandle) -> CaptureType {
+    fn get_range(&self, handle: CaptureHandle) -> EdgeRange {
         self.captures
             .iter()
             .find(|(h, ..)| *h == handle)
             .expect("no such capture")
             .2
+    }
+
+    fn get_type(&self, handle: CaptureHandle) -> CaptureType {
+        self.captures
+            .iter()
+            .find(|(h, ..)| *h == handle)
+            .expect("no such capture")
+            .3
     }
 
     async fn run(mut self) {
@@ -229,9 +325,14 @@ impl CaptureTask {
                 tokio::select! {
                     r = self.request_rx.recv() => match r.expect("channel closed") {
                         CaptureRequest::Reenable => break,
-                        CaptureRequest::Create(h, p, t) => self.add_capture(h, p, t),
+                        CaptureRequest::Create(h, p, r, t) => self.add_capture(h, p, r, t),
+                        CaptureRequest::SetController(pos) => self.controller = pos,
+                        CaptureRequest::Update(h, p, r) => {
+                            self.move_capture(h, p, r);
+                        }
                         CaptureRequest::Destroy(h) => self.remove_capture(h),
-                        CaptureRequest::Release => { /* nothing to do */ }
+                        CaptureRequest::Connect(h) => self.conn.connect(h).await,
+                        CaptureRequest::Release(_) => { /* nothing to do */ }
                         CaptureRequest::SetReleaseBind(bind) => {
                             self.release_bind.borrow_mut().clone_from(&bind);
                         }
@@ -255,6 +356,11 @@ impl CaptureTask {
             ICaptureEvent::CaptureDisabled,
         );
 
+        /* nothing is entered yet */
+        if let Some((handle, pos, range)) = self.deferred.take() {
+            self.move_capture(handle, pos, range);
+        }
+
         /* create barriers for active clients */
         let r = self.create_captures(&mut capture).await;
         if let Err(e) = r {
@@ -272,9 +378,9 @@ impl CaptureTask {
 
     async fn create_captures(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
         let captures = self.captures.clone();
-        for (handle, pos, _type) in captures {
+        for (handle, pos, range, _type) in captures {
             tokio::select! {
-                r = capture.create(handle, pos) => r?,
+                r = capture.create(handle, pos, range) => r?,
                 _ = self.cancellation_token.cancelled() => return Ok(()),
             }
         }
@@ -285,8 +391,22 @@ impl CaptureTask {
         &mut self,
         capture: &mut InputCapture,
     ) -> Result<(), InputCaptureError> {
+        let mut displays = capture.displays();
+        // report the current ones as well
+        displays.mark_changed();
         loop {
+            if let Some((handle, pos, range)) = self.take_deferred() {
+                self.move_capture(handle, pos, range);
+                capture.update(handle, pos, range).await?;
+            }
             tokio::select! {
+                Ok(()) = displays.changed() => {
+                    let displays = displays.borrow_and_update().clone();
+                    // empty if not known yet
+                    if !displays.is_empty() {
+                        self.event_tx.send(ICaptureEvent::Displays(displays)).expect("channel closed");
+                    }
+                }
                 event = capture.next() => match event {
                     Some(event) => self.handle_capture_event(capture, event?).await?,
                     None => return Ok(()),
@@ -306,21 +426,42 @@ impl CaptureTask {
                             log::info!("client {handle} acknowledged the connection!");
                             self.state = State::Sending;
                         }
+                        // the client was left at a known place. The `Leave`
+                        // following this has no effect, except for old
+                        // peers that only send that.
+                        ProtoEvent::LeaveAt { fraction } => {
+                            if self.active_client == Some(handle) {
+                                log::info!("releasing capture: left remote client device region");
+                                let pos = self.get_pos(handle);
+                                let fraction = self.get_range(handle).to_side(fraction);
+                                self.release_capture(capture, Some(EdgePoint { pos, fraction })).await?;
+                            }
+                        }
                         // client disconnected
                         ProtoEvent::Leave(_) => {
                             log::info!("releasing capture: left remote client device region");
-                            self.release_capture(capture).await?;
+                            self.release_capture(capture, None).await?;
                         },
                         _ => {}
                     }
                 },
                 e = self.request_rx.recv() => match e.expect("channel closed") {
                     CaptureRequest::Reenable => { /* already active */ },
-                    CaptureRequest::Release => self.release_capture(capture).await?,
-                    CaptureRequest::Create(h, p, t) => {
-                        self.add_capture(h, p, t);
-                        capture.create(h, p).await?;
+                    CaptureRequest::Release(target) => self.release_capture(capture, target).await?,
+                    CaptureRequest::SetController(pos) => self.controller = pos,
+                    CaptureRequest::Create(h, p, r, t) => {
+                        self.add_capture(h, p, r, t);
+                        capture.create(h, p, r).await?;
                     }
+                    CaptureRequest::Update(h, p, r) => {
+                        self.deferred.take_if(|(handle, ..)| *handle == h);
+                        if self.active_client == Some(h) && self.get_pos(h) != p {
+                            self.deferred = Some((h, p, r));
+                        } else if self.move_capture(h, p, r) {
+                            capture.update(h, p, r).await?;
+                        }
+                    }
+                    CaptureRequest::Connect(h) => self.conn.connect(h).await,
                     CaptureRequest::Destroy(h) => {
                         // If the capture we're tearing down is the
                         // currently-active one, treat this as a
@@ -330,7 +471,7 @@ impl CaptureTask {
                         // `cli deactivate` (or a hostname change
                         // re-creating the client) would skip leave_hook.
                         if self.active_client == Some(h) {
-                            self.release_capture(capture).await?;
+                            self.release_capture(capture, None).await?;
                         }
                         self.remove_capture(h);
                         capture.destroy(h).await?;
@@ -355,12 +496,12 @@ impl CaptureTask {
 
         if capture.keys_pressed(&self.release_bind.borrow()) {
             log::info!("releasing capture: release-bind pressed");
-            return self.release_capture(capture).await;
+            return self.release_capture(capture, None).await;
         }
 
-        if event == CaptureEvent::Begin {
+        if let CaptureEvent::Begin { fraction } = event {
             self.event_tx
-                .send(ICaptureEvent::CaptureBegin(handle))
+                .send(ICaptureEvent::CaptureBegin(handle, fraction))
                 .expect("channel closed");
         }
 
@@ -368,27 +509,45 @@ impl CaptureTask {
         if self.get_type(handle) == CaptureType::EnterOnly {
             // if there is no active outgoing connection at the current capture,
             // we release the capture
-            if !self.is_default_capture_at(self.get_pos(handle)) {
-                log::info!("releasing capture: no active client at this position");
-                capture.release().await?;
+            if let CaptureEvent::Begin { fraction } = event {
+                if !self.is_default_capture_at(self.get_pos(handle), fraction) {
+                    log::info!("releasing capture: no active client at this position");
+                    capture.release(None).await?;
+                }
             }
             // we dont care about events from incoming handles except for releasing the capture
             return Ok(());
         }
 
         // activated a new client
-        if event == CaptureEvent::Begin && Some(handle) != self.active_client {
-            self.state = State::WaitingForAck;
-            self.active_client.replace(handle);
-            self.event_tx
-                .send(ICaptureEvent::ClientEntered(handle))
-                .expect("channel closed");
+        if let CaptureEvent::Begin { fraction } = event {
+            let pos = self.get_pos(handle);
+            self.enter_fraction = match self.controller.take_if(|c| c.pos == pos) {
+                // The cursor returns to the device controlling this one, even if
+                // another client is configured at this part of the side.
+                Some(controller) if controller.client != Some(handle) => {
+                    log::info!("releasing capture: returning to the controlling device");
+                    return capture.release(None).await;
+                }
+                // It is told the place by `LeaveAt`. It may have configured a
+                // different range for this device, so entering it must not move
+                // the cursor again.
+                Some(_) => None,
+                None => fraction.map(|f| self.get_range(handle).to_relative(f)),
+            };
+            if Some(handle) != self.active_client {
+                self.state = State::WaitingForAck;
+                self.active_client.replace(handle);
+                self.event_tx
+                    .send(ICaptureEvent::ClientEntered(handle))
+                    .expect("channel closed");
+            }
         }
 
         let opposite_pos = to_proto_pos(self.get_pos(handle).opposite());
 
         let event = match event {
-            CaptureEvent::Begin => ProtoEvent::Enter(opposite_pos),
+            CaptureEvent::Begin { .. } => ProtoEvent::Enter(opposite_pos),
             CaptureEvent::Input(e) => match self.state {
                 // connection not acknowledged, repeat `Enter` event
                 State::WaitingForAck => ProtoEvent::Enter(opposite_pos),
@@ -396,7 +555,19 @@ impl CaptureTask {
             },
         };
 
-        if let Err(e) = self.conn.send(event, handle).await {
+        // sent first, so the peer knows the place when handling `Enter`
+        let enter_at = match (event, self.enter_fraction) {
+            (ProtoEvent::Enter(pos), Some(fraction)) => Some(ProtoEvent::EnterAt { pos, fraction }),
+            _ => None,
+        };
+        let mut result = Ok(());
+        for event in enter_at.into_iter().chain([event]) {
+            if result.is_ok() {
+                result = self.conn.send(event, handle).await;
+            }
+        }
+
+        if let Err(e) = result {
             const DUR: Duration = Duration::from_millis(500);
             debounce!(PREV_LOG, DUR, log::warn!("releasing capture: {e}"));
             // Funnel through release_capture so the leave_hook
@@ -405,18 +576,23 @@ impl CaptureTask {
             // Begin from a different handle). The send just failed, so
             // skip the key-up/Leave messages: they fail the same way and
             // each logs a warning on every edge crossing.
-            self.release_capture_with(capture, false).await?;
+            self.release_capture_with(capture, None, false).await?;
         }
         Ok(())
     }
 
-    async fn release_capture(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
-        self.release_capture_with(capture, true).await
+    async fn release_capture(
+        &mut self,
+        capture: &mut InputCapture,
+        target: Option<EdgePoint>,
+    ) -> Result<(), CaptureError> {
+        self.release_capture_with(capture, target, true).await
     }
 
     async fn release_capture_with(
         &mut self,
         capture: &mut InputCapture,
+        target: Option<EdgePoint>,
         notify_peer: bool,
     ) -> Result<(), CaptureError> {
         // If we have an active client, notify them we're leaving
@@ -430,7 +606,7 @@ impl CaptureTask {
                 .expect("channel closed");
             if !notify_peer {
                 capture.take_pressed_keys();
-                return capture.release().await;
+                return capture.release(target).await;
             }
             // Synthesize key-up events for every key still held in the
             // capture's pressed_keys set BEFORE sending Leave. Without
@@ -472,7 +648,7 @@ impl CaptureTask {
                 log::warn!("failed to send Leave to client {handle}: {e}");
             }
         }
-        capture.release().await
+        capture.release(target).await
     }
 }
 

@@ -18,6 +18,7 @@ use core_graphics::event::{
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use input_event::{
     BTN_BACK, BTN_FORWARD, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, Event, KeyboardEvent, PointerEvent,
+    geometry::{Display, EdgePoint, edge_point},
     scancode,
 };
 use keycode::{KeyMap, KeyMapping};
@@ -181,7 +182,7 @@ fn request_macos_emulation_permissions() -> Result<(), MacOSEmulationCreationErr
 
 fn request_accessibility_permission() -> bool {
     // Silent check. The GUI owns the one-time user-visible prompt at
-    // startup (see lan_mouse_gtk::macos_privacy).
+    // startup (see lan_mouse_gpui::macos_accessibility).
     unsafe { AXIsProcessTrusted() }
 }
 
@@ -739,6 +740,42 @@ impl Emulation for MacOSEmulation {
         }
         // FIXME
         Ok(())
+    }
+
+    async fn enter(&mut self, point: EdgePoint) -> Result<(), EmulationError> {
+        let Some((x, y)) = edge_point(&self.displays(), point) else {
+            return Ok(());
+        };
+        log::debug!("placing cursor at ({x}, {y})");
+        // the deltas are zero, so this can't cross a capture barrier
+        match CGEvent::new_mouse_event(
+            self.event_source.clone(),
+            CGEventType::MouseMoved,
+            CGPoint::new(x, y),
+            CGMouseButton::Left,
+        ) {
+            Ok(event) => event.post(CGEventTapLocation::HID),
+            Err(_) => log::warn!("mouse event creation failed!"),
+        }
+        Ok(())
+    }
+
+    fn displays(&self) -> Vec<Display> {
+        CGDisplay::active_displays()
+            .unwrap_or_else(|e| {
+                log::warn!("could not get active displays: {e}");
+                vec![]
+            })
+            .into_iter()
+            .map(get_display_bounds)
+            .filter(|bounds| !is_empty(*bounds))
+            .map(|(min_x, min_y, max_x, max_y)| Display {
+                x: min_x.round() as i32,
+                y: min_y.round() as i32,
+                width: (max_x - min_x).round() as u32,
+                height: (max_y - min_y).round() as u32,
+            })
+            .collect()
     }
 
     async fn create(&mut self, _handle: EmulationHandle) {}

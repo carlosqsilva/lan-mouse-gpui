@@ -17,7 +17,7 @@ use toml;
 use toml_edit::{self, DocumentMut};
 
 use lan_mouse_cli::CliArgs;
-use lan_mouse_ipc::{DEFAULT_PORT, Position};
+use lan_mouse_ipc::{DEFAULT_PORT, DisplayGeometry, EdgeRange, Position};
 
 use input_event::scancode::{
     self,
@@ -51,12 +51,6 @@ pub(crate) fn default_path() -> Result<PathBuf, VarError> {
         format!("{xdg_config_home}/lan-mouse/")
     };
 
-    #[cfg(not(unix))]
-    let default_path = {
-        let app_data =
-            env::var("LOCALAPPDATA").unwrap_or(format!("{}/.config", env::var("USERPROFILE")?));
-        format!("{app_data}\\lan-mouse\\")
-    };
     Ok(PathBuf::from(default_path))
 }
 
@@ -78,9 +72,16 @@ struct TomlClient {
     ips: Option<Vec<IpAddr>>,
     port: Option<u16>,
     position: Option<Position>,
+    range: Option<EdgeRange>,
+    placed_at: Option<u64>,
     activate_on_startup: Option<bool>,
     enter_hook: Option<String>,
     leave_hook: Option<String>,
+    /// Remembered to show the name of the client.
+    fingerprint: Option<String>,
+    /// Remembered to show the client while it is not connected.
+    /// Last, as it is written as a table.
+    displays: Option<Vec<DisplayGeometry>>,
 }
 
 impl ConfigToml {
@@ -123,7 +124,7 @@ struct Args {
     command: Option<Command>,
 }
 
-#[derive(Subcommand, Clone, Debug, Eq, PartialEq)]
+#[derive(Subcommand, Clone, Debug, PartialEq)]
 pub enum Command {
     /// test input emulation
     TestEmulation(TestEmulationArgs),
@@ -140,15 +141,6 @@ pub enum CaptureBackend {
     #[cfg(libei_capture)]
     #[serde(rename = "input-capture-portal")]
     InputCapturePortal,
-    #[cfg(layer_shell_capture)]
-    #[serde(rename = "layer-shell")]
-    LayerShell,
-    #[cfg(x11_capture)]
-    #[serde(rename = "x11")]
-    X11,
-    #[cfg(windows)]
-    #[serde(rename = "windows")]
-    Windows,
     #[cfg(target_os = "macos")]
     #[serde(rename = "macos")]
     MacOs,
@@ -161,12 +153,6 @@ impl Display for CaptureBackend {
         match self {
             #[cfg(libei_capture)]
             CaptureBackend::InputCapturePortal => write!(f, "input-capture-portal"),
-            #[cfg(layer_shell_capture)]
-            CaptureBackend::LayerShell => write!(f, "layer-shell"),
-            #[cfg(x11_capture)]
-            CaptureBackend::X11 => write!(f, "X11"),
-            #[cfg(windows)]
-            CaptureBackend::Windows => write!(f, "windows"),
             #[cfg(target_os = "macos")]
             CaptureBackend::MacOs => write!(f, "MacOS"),
             CaptureBackend::Dummy => write!(f, "dummy"),
@@ -179,12 +165,6 @@ impl From<CaptureBackend> for input_capture::Backend {
         match backend {
             #[cfg(libei_capture)]
             CaptureBackend::InputCapturePortal => Self::InputCapturePortal,
-            #[cfg(layer_shell_capture)]
-            CaptureBackend::LayerShell => Self::LayerShell,
-            #[cfg(x11_capture)]
-            CaptureBackend::X11 => Self::X11,
-            #[cfg(windows)]
-            CaptureBackend::Windows => Self::Windows,
             #[cfg(target_os = "macos")]
             CaptureBackend::MacOs => Self::MacOs,
             CaptureBackend::Dummy => Self::Dummy,
@@ -194,21 +174,9 @@ impl From<CaptureBackend> for input_capture::Backend {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
 pub enum EmulationBackend {
-    #[cfg(wlroots_emulation)]
-    #[serde(rename = "wlroots")]
-    Wlroots,
     #[cfg(libei_emulation)]
     #[serde(rename = "libei")]
     Libei,
-    #[cfg(rdp_emulation)]
-    #[serde(rename = "xdp")]
-    Xdp,
-    #[cfg(x11_emulation)]
-    #[serde(rename = "x11")]
-    X11,
-    #[cfg(windows)]
-    #[serde(rename = "windows")]
-    Windows,
     #[cfg(target_os = "macos")]
     #[serde(rename = "macos")]
     MacOs,
@@ -219,16 +187,8 @@ pub enum EmulationBackend {
 impl From<EmulationBackend> for input_emulation::Backend {
     fn from(backend: EmulationBackend) -> Self {
         match backend {
-            #[cfg(wlroots_emulation)]
-            EmulationBackend::Wlroots => Self::Wlroots,
             #[cfg(libei_emulation)]
             EmulationBackend::Libei => Self::Libei,
-            #[cfg(rdp_emulation)]
-            EmulationBackend::Xdp => Self::Xdp,
-            #[cfg(x11_emulation)]
-            EmulationBackend::X11 => Self::X11,
-            #[cfg(windows)]
-            EmulationBackend::Windows => Self::Windows,
             #[cfg(target_os = "macos")]
             EmulationBackend::MacOs => Self::MacOs,
             EmulationBackend::Dummy => Self::Dummy,
@@ -239,16 +199,8 @@ impl From<EmulationBackend> for input_emulation::Backend {
 impl Display for EmulationBackend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            #[cfg(wlroots_emulation)]
-            EmulationBackend::Wlroots => write!(f, "wlroots"),
             #[cfg(libei_emulation)]
             EmulationBackend::Libei => write!(f, "libei"),
-            #[cfg(rdp_emulation)]
-            EmulationBackend::Xdp => write!(f, "xdg-desktop-portal"),
-            #[cfg(x11_emulation)]
-            EmulationBackend::X11 => write!(f, "X11"),
-            #[cfg(windows)]
-            EmulationBackend::Windows => write!(f, "windows"),
             #[cfg(target_os = "macos")]
             EmulationBackend::MacOs => write!(f, "macos"),
             EmulationBackend::Dummy => write!(f, "dummy"),
@@ -279,9 +231,16 @@ pub struct ConfigClient {
     pub hostname: Option<String>,
     pub port: u16,
     pub pos: Position,
+    pub range: EdgeRange,
+    /// see [`lan_mouse_ipc::ClientConfig::placed_at`]
+    pub placed_at: u64,
     pub active: bool,
     pub enter_hook: Option<String>,
     pub leave_hook: Option<String>,
+    /// last known fingerprint
+    pub fingerprint: Option<String>,
+    /// last known displays, empty if unknown
+    pub displays: Vec<DisplayGeometry>,
 }
 
 impl From<TomlClient> for ConfigClient {
@@ -293,14 +252,22 @@ impl From<TomlClient> for ConfigClient {
         let ips = HashSet::from_iter(toml.ips.into_iter().flatten());
         let port = toml.port.unwrap_or(DEFAULT_PORT);
         let pos = toml.position.unwrap_or_default();
+        let range = toml.range.unwrap_or_default();
+        let placed_at = toml.placed_at.unwrap_or_default();
+        let fingerprint = toml.fingerprint;
+        let displays = toml.displays.unwrap_or_default();
         Self {
             ips,
             hostname,
             port,
             pos,
+            range,
+            placed_at,
             active,
             enter_hook,
             leave_hook,
+            fingerprint,
+            displays,
         }
     }
 }
@@ -318,7 +285,11 @@ impl From<ConfigClient> for TomlClient {
             Some(client.port)
         };
         let position = Some(client.pos);
+        let range = (!client.range.is_full()).then_some(client.range);
         let activate_on_startup = if client.active { Some(true) } else { None };
+        let placed_at = (client.placed_at != 0).then_some(client.placed_at);
+        let fingerprint = client.fingerprint;
+        let displays = (!client.displays.is_empty()).then_some(client.displays);
         let enter_hook = client.enter_hook;
         let leave_hook = client.leave_hook;
         Self {
@@ -327,9 +298,13 @@ impl From<ConfigClient> for TomlClient {
             ips,
             port,
             position,
+            range,
+            placed_at,
             activate_on_startup,
             enter_hook,
             leave_hook,
+            fingerprint,
+            displays,
         }
     }
 }
@@ -348,17 +323,6 @@ pub enum ConfigError {
 
 const DEFAULT_RELEASE_KEYS: [scancode::Linux; 4] =
     [KeyLeftCtrl, KeyLeftShift, KeyLeftMeta, KeyLeftAlt];
-
-/// Name of the log file for the command we were started with, `None` for
-/// commands that do not keep running.
-#[cfg(windows)]
-pub(crate) fn log_name() -> Option<&'static str> {
-    match Args::try_parse().ok()?.command {
-        None => Some("gui"),
-        Some(Command::Daemon) => Some("daemon"),
-        Some(_) => None,
-    }
-}
 
 impl Config {
     pub fn new() -> Result<Self, ConfigError> {
@@ -522,14 +486,27 @@ impl Config {
 
     /// set configured clients
     pub fn set_clients(&mut self, clients: Vec<ConfigClient>) {
-        if clients.is_empty() {
-            return;
-        }
         if self.config_toml.is_none() {
             self.config_toml = Some(Default::default());
         }
         self.config_toml.as_mut().expect("config").clients =
             Some(clients.into_iter().map(|c| c.into()).collect::<Vec<_>>());
+    }
+
+    /// whether the given fingerprint and displays of each client are the ones in the config
+    pub fn has_peers<'a>(
+        &'a self,
+        peers: impl Iterator<Item = (Option<&'a str>, &'a [DisplayGeometry])>,
+    ) -> bool {
+        let clients = self.config_toml.as_ref().and_then(|c| c.clients.as_ref());
+        clients
+            .into_iter()
+            .flatten()
+            .map(|c| {
+                let displays = c.displays.as_deref().unwrap_or_default();
+                (c.fingerprint.as_deref(), displays)
+            })
+            .eq(peers)
     }
 
     /// set authorized keys
@@ -610,5 +587,65 @@ impl Config {
         let _ = self.watch();
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client(toml: &str) -> ConfigClient {
+        toml::from_str::<TomlClient>(toml).unwrap().into()
+    }
+
+    #[test]
+    fn clients_occupy_the_entire_side_by_default() {
+        let client = client("position = \"left\"");
+        assert!(client.range.is_full());
+        // not written to configurations that don't use it
+        let saved = TomlClient::from(client);
+        assert_eq!((saved.range, saved.placed_at), (None, None));
+    }
+
+    #[test]
+    fn range_is_kept_when_saving() {
+        let client = client("range = [0, 0.5]");
+        let range = EdgeRange::new(0., 0.5).unwrap();
+        assert_eq!(client.range, range);
+        let saved = toml::to_string(&TomlClient::from(client)).unwrap();
+        assert_eq!(self::client(&saved).range, range);
+    }
+
+    #[test]
+    fn displays_are_kept_when_saving() {
+        let unknown = client("position = \"left\"");
+        assert_eq!(unknown.displays, []);
+        assert_eq!(TomlClient::from(unknown).displays, None);
+
+        let display = |x| DisplayGeometry {
+            x,
+            y: -200,
+            width: 1728,
+            height: 1117,
+        };
+        let mut known =
+            client("range = [-0.25, 1.5]\nplaced_at = 1700000000000\nenter_hook = \"true\"");
+        known.fingerprint = Some("aa:bb".into());
+        known.displays = vec![display(0), display(1728)];
+        let config = ConfigToml {
+            clients: Some(vec![known.into()]),
+            ..Default::default()
+        };
+        // the same functions as when writing and reading the file
+        let saved = toml_edit::ser::to_string_pretty(&config).unwrap();
+        assert_eq!(toml::from_str::<ConfigToml>(&saved).unwrap(), config);
+    }
+
+    #[test]
+    fn invalid_range_is_an_error() {
+        for range in ["[0.5, 0.5]", "[1.0, 2.0]", "[0.5]"] {
+            let toml = format!("range = {range}");
+            assert!(toml::from_str::<TomlClient>(&toml).is_err(), "{range}");
+        }
     }
 }

@@ -14,6 +14,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use input_event::geometry;
+pub use input_event::geometry::{
+    Display as DisplayGeometry, EdgeRange, InvalidEdgeRange, PRECISION, round_fraction,
+};
 use serde::{Deserialize, Serialize};
 
 mod connect;
@@ -81,6 +85,18 @@ impl Position {
     }
 }
 
+/// Coordinates where a side of the given displays starts and ends, i.e. what an
+/// [`EdgeRange`] refers to. `None` if there are no displays.
+pub fn side_span(displays: &[DisplayGeometry], pos: Position) -> Option<(f64, f64)> {
+    let pos = match pos {
+        Position::Left => geometry::Position::Left,
+        Position::Right => geometry::Position::Right,
+        Position::Top => geometry::Position::Top,
+        Position::Bottom => geometry::Position::Bottom,
+    };
+    geometry::side_span(displays, pos)
+}
+
 #[derive(Debug, Error)]
 #[error("not a valid position: {pos}")]
 pub struct PositionParseError {
@@ -140,6 +156,13 @@ pub struct ClientConfig {
     pub port: u16,
     /// position of a client on screen
     pub pos: Position,
+    /// part of the side at `pos` that is occupied by the client
+    #[serde(default)]
+    pub range: EdgeRange,
+    /// When it was placed there, in milliseconds. 0 if it was never moved.
+    /// The latest change is used on both devices.
+    #[serde(default)]
+    pub placed_at: u64,
     /// enter hook
     pub cmd: Option<String>,
     /// leave hook
@@ -153,6 +176,8 @@ impl Default for ClientConfig {
             hostname: Default::default(),
             fix_ips: Default::default(),
             pos: Default::default(),
+            range: Default::default(),
+            placed_at: 0,
             cmd: None,
             leave_cmd: None,
         }
@@ -161,7 +186,18 @@ impl Default for ClientConfig {
 
 pub type ClientHandle = u64;
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+/// What a client did with the information that it was moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlacementReply {
+    /// this device is at the matching place there
+    Applied,
+    /// another device is at that place, so it kept its own arrangement
+    Kept,
+    /// this device is not one of its clients
+    Unknown,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientState {
     /// events should be sent to and received from the client
     pub active: bool,
@@ -187,6 +223,18 @@ pub struct ClientState {
     /// that predates the Hello event. The frontend uses this to
     /// soft-warn on version mismatch.
     pub peer_commit: Option<[u8; 8]>,
+    /// why the last connection attempt failed, `None` once connected
+    pub connect_error: Option<String>,
+    /// last known geometry of its displays, empty until it was connected once
+    /// or if the peer is on an older build
+    pub displays: Vec<DisplayGeometry>,
+    /// Fingerprint it had when it was last connected. The name of the client is
+    /// the one of this fingerprint, if it is authorized.
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    /// reply to the current placement, `None` if it still has to be sent
+    #[serde(default)]
+    pub placement_reply: Option<PlacementReply>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,6 +276,8 @@ pub enum FrontendEvent {
     IncomingDisconnected(SocketAddr),
     /// failed connection attempt (approval for fingerprint required)
     ConnectionAttempt { fingerprint: String },
+    /// geometry of the displays of this device, sent once it is known
+    Displays(Vec<DisplayGeometry>),
 }
 
 #[derive(Debug, Eq, PartialEq, Clone, Serialize, Deserialize)]
@@ -250,6 +300,11 @@ pub enum FrontendRequest {
     UpdatePort(ClientHandle, u16),
     /// update position
     UpdatePosition(ClientHandle, Position),
+    /// update the occupied part of the side
+    UpdateRange(ClientHandle, EdgeRange),
+    /// Update the position and the occupied part of the side at once.
+    /// Otherwise, the client could overlap and thereby deactivate others in between.
+    UpdatePlacement(ClientHandle, Position, EdgeRange),
     /// update fix-ips
     UpdateFixIps(ClientHandle, Vec<IpAddr>),
     /// request reenabling input capture
@@ -279,7 +334,6 @@ pub enum FrontendRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WindowIdentifier {
     Wayland(String),
-    X11(u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -332,10 +386,4 @@ pub fn is_service_running() -> bool {
         return false;
     };
     std::os::unix::net::UnixStream::connect(socket_path).is_ok()
-}
-
-/// Check if a lan-mouse service is already running by probing the IPC socket.
-#[cfg(windows)]
-pub fn is_service_running() -> bool {
-    std::net::TcpStream::connect("127.0.0.1:5252").is_ok()
 }

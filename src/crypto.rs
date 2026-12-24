@@ -64,7 +64,6 @@ pub(crate) fn generate_key_and_cert(path: &Path) -> Result<Certificate, Error> {
         perm.set_mode(0o400); /* r-- --- --- */
         f.set_permissions(perm)?;
     }
-    /* FIXME windows permissions */
     let mut writer = BufWriter::new(f);
     writer.write_all(serialized.as_bytes())?;
     Ok(cert)
