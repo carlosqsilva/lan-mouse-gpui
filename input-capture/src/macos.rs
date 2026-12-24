@@ -1,3 +1,6 @@
+mod media_keys;
+
+use self::media_keys::MediaKeyTap;
 use super::{
     Capture, CaptureError, CaptureEvent, Displays, EdgePoint, Exits, Position,
     error::MacosCaptureCreationError,
@@ -24,6 +27,7 @@ use futures_core::Stream;
 use input_event::{
     BTN_BACK, BTN_FORWARD, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, Event, KeyboardEvent, PointerEvent,
     geometry::{Display, edge_fraction, edge_point},
+    scancode,
 };
 use keycode::{KeyMap, KeyMapping};
 use libc::c_void;
@@ -285,6 +289,12 @@ fn get_events(
 
     fn map_key(ev: &CGEvent) -> Result<u32, CaptureError> {
         let code = ev.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
+        // missing in the `keycode` crate, see also `media_keys`
+        match code {
+            0x90 => return Ok(scancode::Linux::KeyBrightnessUp as u32),
+            0x91 => return Ok(scancode::Linux::KeyBrightnessDown as u32),
+            _ => {}
+        }
         match KeyMap::from_key_mapping(KeyMapping::Mac(code as u16)) {
             Ok(k) => Ok(k.evdev as u32),
             Err(()) => Err(CaptureError::KeyMapError(code)),
@@ -654,6 +664,10 @@ fn event_tap_thread(
 ) {
     // Clone now: create_event_tap consumes notify_tx into its closure.
     let display_notify_tx = notify_tx.clone();
+
+    // everything else works without it
+    let _media_key_tap = MediaKeyTap::new(client_state.clone(), event_tx.clone())
+        .inspect_err(|e| log::warn!("media keys are not captured: {e}"));
 
     let _tap = match create_event_tap(client_state, notify_tx, event_tx) {
         Err(e) => {
