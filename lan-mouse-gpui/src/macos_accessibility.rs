@@ -49,6 +49,7 @@ extern "C" {
         key_callbacks: *const c_void,
         value_callbacks: *const c_void,
     ) -> CFTypeRef;
+    fn CFMachPortInvalidate(port: CFTypeRef);
     fn CFRelease(value: CFTypeRef);
 }
 
@@ -124,6 +125,9 @@ unsafe fn register_input_monitoring() {
         ptr::null(),
     );
     if !tap.is_null() {
+        // Releasing it is not enough to remove the tap. macOS would keep sending
+        // it keys that it never handles, and type them again when this app quits.
+        CFMachPortInvalidate(tap);
         CFRelease(tap);
     }
 }
