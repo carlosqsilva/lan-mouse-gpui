@@ -6,6 +6,12 @@ on:
     branches: [ "main" ]
     tags:
       - v**
+    # not part of the app, does not apply to tags
+    paths-ignore:
+      - "**.md"
+      - "screenshots/**"
+      - "install.sh"
+      - "Justfile"
   workflow_dispatch:
     inputs:
       name:

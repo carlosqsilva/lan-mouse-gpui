@@ -33,12 +33,6 @@ This fork supports
 - KDE Plasma >= 6.1 on Wayland
 - MacOS
 
-GNOME >= 45 offers the same `libei` interface as KDE, but is not tested.
-Windows, X11 and wlroots based compositors are not supported. Use
-[upstream Lan Mouse](https://github.com/feschber/lan-mouse) for those.
-
-For more detailed information about os support see [Detailed OS Support](#detailed-os-support)
-
 ## Installation
 
 ```sh
@@ -79,49 +73,19 @@ git config core.hooksPath .githooks
 
 The `pre-commit` script runs `cargo fmt --all` (and fails if files were modified), `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and `cargo test --workspace --all-features`.
 
-### Dependencies & Compiling from Source
-<details>
-    <summary>MacOS</summary>
+### Compiling from Source
+
+Install [just](https://just.systems/man/en/packages.html), then run one of these commands:
 
 ```sh
-# Install dependencies
-cargo install --locked cargo-bundle
-# Create the .app bundle: runs `cargo bundle`, adds the icons and signs the app.
-# Pass --release for a release build, or --profile release-fast for an optimized
-# local build that compiles faster.
-cargo xtask bundle-macos
+just build    # build Lan Mouse
+just run      # build and run it
+just install  # build and install it: to ~/.local on Linux, to /Applications on MacOS
 ```
-</details>
 
-<details>
-    <summary>Ubuntu and derivatives</summary>
-
-```sh
-sudo apt install build-essential pkg-config libfontconfig-dev libxkbcommon-dev
-```
-</details>
-
-<details>
-    <summary>Arch and derivatives</summary>
-
-```sh
-sudo pacman -S base-devel fontconfig libxkbcommon
-```
-</details>
-
-<details>
-    <summary>Fedora and derivatives</summary>
-
-```sh
-sudo dnf install gcc gcc-c++ pkgconf fontconfig-devel libxkbcommon-devel
-```
-</details>
-
-On Linux, build it with the following command. The binary is `target/release/lan-mouse`.
-
-```sh
-cargo build --release
-```
+If something is missing on your system, they show what it is and the command to install it.
+They use the `release-fast` profile, which compiles faster than the releases. For a full release build, use e.g.
+`just profile=release install`.
 
 ## Usage
 <details>
@@ -283,33 +247,3 @@ These are updated automatically. Without a `fingerprint`, the next device that a
 - [ ] Latency measurement and visualization
 - [ ] Bandwidth usage measurement and visualization
 - [ ] Clipboard support
-
-
-## Detailed OS Support
-
-In order to use a device for sending events, an **input-capture** backend is required, while receiving events requires
-a supported **input-emulation** *and* **input-capture** backend.
-
-A suitable backend is chosen automatically based on the active desktop environment / compositor.
-
-The following sections detail the emulation and capture backends provided by lan-mouse and their support in desktop environments / operating systems.
-
-### Input Emulation Support
-
-| Desktop / Backend         | libei                    | macos                    |
-|---------------------------|--------------------------|--------------------------|
-| Wayland (KDE)             | :heavy_check_mark:       |                          |
-| MacOS                     |                          | :heavy_check_mark:       |
-
-- `libei`: This backend uses [libei](https://gitlab.freedesktop.org/libinput/libei) through the [remote-desktop portal](https://flatpak.github.io/xdg-desktop-portal/#gdbus-org.freedesktop.portal.RemoteDesktop).
-- `macos`: Backend for MacOS.
-
-### Input Capture Support
-
-| Desktop / Backend         | libei                    | macos                    |
-|---------------------------|--------------------------|--------------------------|
-| Wayland (KDE)             | :heavy_check_mark:       |                          |
-| MacOS                     |                          | :heavy_check_mark:       |
-
-- `libei`: This backend uses [libei](https://gitlab.freedesktop.org/libinput/libei) through the input-capture portal. In the configuration it is called `input-capture-portal`.
-- `macos`: Backend for input capture on MacOS.
