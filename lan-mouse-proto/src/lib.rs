@@ -1,5 +1,6 @@
 use input_event::{
-    Event as InputEvent, KeyboardEvent, PointerEvent, geometry::Display as DisplayGeometry,
+    Event as InputEvent, KeyboardEvent, PointerEvent,
+    geometry::{Display as DisplayGeometry, EdgeRange, InvalidEdgeRange, round_fraction},
 };
 use num_enum::{IntoPrimitive, TryFromPrimitive, TryFromPrimitiveError};
 use paste::paste;
@@ -29,6 +30,12 @@ pub enum ProtocolError {
     /// a position along a side must be between 0 and 1
     #[error("invalid edge fraction: `{0}`")]
     InvalidFraction(f64),
+    /// a range must include a part of the side
+    #[error(transparent)]
+    InvalidRange(#[from] InvalidEdgeRange),
+    /// placement result does not exist
+    #[error("invalid placement result: `{0}`")]
+    InvalidPlacementResult(#[from] TryFromPrimitiveError<PlacementResult>),
     /// index is out of range, there are too many displays or the display is empty
     #[error("invalid display {index} of {count}: {display:?}")]
     InvalidDisplay {
@@ -46,6 +53,18 @@ pub enum Position {
     Right,
     Top,
     Bottom,
+}
+
+/// Response to a [`ProtoEvent::Placement`]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, TryFromPrimitive, IntoPrimitive)]
+#[repr(u8)]
+pub enum PlacementResult {
+    /// it was applied, or there already is a newer one
+    Applied,
+    /// another device is at this place, so the device kept its own placement
+    Kept,
+    /// the sender is not a client of this device
+    Unknown,
 }
 
 impl Display for Position {
@@ -101,6 +120,18 @@ pub enum ProtoEvent {
         count: u8,
         display: DisplayGeometry,
     },
+    /// The sender was arranged differently, relative to the receiver.
+    /// `pos` and `range` are from the view of the receiver.
+    /// The range is sent with reduced precision to not exceed [`MAX_EVENT_SIZE`],
+    /// as older versions disconnect when receiving larger events.
+    Placement {
+        pos: Position,
+        range: EdgeRange,
+        /// when it was changed, in milliseconds. The latest change is used.
+        time: u64,
+    },
+    /// Response to [`ProtoEvent::Placement`] with the same time.
+    PlacementAck { time: u64, result: PlacementResult },
 }
 
 impl Display for ProtoEvent {
@@ -129,6 +160,12 @@ impl Display for ProtoEvent {
                 count,
                 display,
             } => write!(f, "Display({index}/{count}, {display:?})"),
+            ProtoEvent::Placement { pos, range, time } => {
+                write!(f, "Placement({pos}, {range}, {time})")
+            }
+            ProtoEvent::PlacementAck { time, result } => {
+                write!(f, "PlacementAck({time}, {result:?})")
+            }
         }
     }
 }
@@ -151,6 +188,8 @@ pub enum EventType {
     EnterAt,
     LeaveAt,
     Display,
+    Placement,
+    PlacementAck,
 }
 
 impl ProtoEvent {
@@ -177,6 +216,8 @@ impl ProtoEvent {
             ProtoEvent::EnterAt { .. } => EventType::EnterAt,
             ProtoEvent::LeaveAt { .. } => EventType::LeaveAt,
             ProtoEvent::Display { .. } => EventType::Display,
+            ProtoEvent::Placement { .. } => EventType::Placement,
+            ProtoEvent::PlacementAck { .. } => EventType::PlacementAck,
         }
     }
 }
@@ -271,6 +312,18 @@ impl TryFrom<[u8; MAX_EVENT_SIZE]> for ProtoEvent {
                     display,
                 })
             }
+            EventType::Placement => Ok(Self::Placement {
+                pos: decode_u8(&mut buf)?.try_into()?,
+                range: EdgeRange::new(
+                    round_fraction(decode_f32(&mut buf)?.into()),
+                    round_fraction(decode_f32(&mut buf)?.into()),
+                )?,
+                time: decode_u64(&mut buf)?,
+            }),
+            EventType::PlacementAck => Ok(Self::PlacementAck {
+                time: decode_u64(&mut buf)?,
+                result: decode_u8(&mut buf)?.try_into()?,
+            }),
         }
     }
 }
@@ -357,6 +410,16 @@ impl From<ProtoEvent> for ([u8; MAX_EVENT_SIZE], usize) {
                     encode_u32(buf, len, display.width);
                     encode_u32(buf, len, display.height);
                 }
+                ProtoEvent::Placement { pos, range, time } => {
+                    encode_u8(buf, len, pos as u8);
+                    encode_f32(buf, len, range.start() as f32);
+                    encode_f32(buf, len, range.end() as f32);
+                    encode_u64(buf, len, time);
+                }
+                ProtoEvent::PlacementAck { time, result } => {
+                    encode_u64(buf, len, time);
+                    encode_u8(buf, len, result as u8);
+                }
             }
         }
         (buf, len)
@@ -378,6 +441,8 @@ macro_rules! decode_impl {
 decode_impl!(u8);
 decode_impl!(u32);
 decode_impl!(i32);
+decode_impl!(u64);
+decode_impl!(f32);
 decode_impl!(f64);
 
 fn decode_fraction(data: &mut &[u8]) -> Result<f64, ProtocolError> {
@@ -408,6 +473,8 @@ macro_rules! encode_impl {
 encode_impl!(u8);
 encode_impl!(u32);
 encode_impl!(i32);
+encode_impl!(u64);
+encode_impl!(f32);
 encode_impl!(f64);
 
 #[cfg(test)]
@@ -498,6 +565,57 @@ mod tests {
         }
     }
 
+    #[test]
+    fn placement_round_trip() {
+        for (start, end) in [(0., 1.), (0.1, 0.8), (-0.327023, 0.413718), (0., 1.481481)] {
+            let expected = EdgeRange::new(start, end).unwrap();
+            let (buf, len) = encode(ProtoEvent::Placement {
+                pos: Position::Top,
+                range: expected,
+                time: u64::MAX - 1,
+            });
+            assert_eq!(len, 18);
+            let Ok(ProtoEvent::Placement { pos, range, time }) = buf.try_into() else {
+                panic!("not a placement");
+            };
+            assert!(matches!(pos, Position::Top));
+            assert_eq!((range, time), (expected, u64::MAX - 1));
+        }
+    }
+
+    #[test]
+    fn placement_ack_round_trip() {
+        use PlacementResult::*;
+        for expected in [Applied, Kept, Unknown] {
+            let (mut buf, len) = encode(ProtoEvent::PlacementAck {
+                time: 5,
+                result: expected,
+            });
+            assert_eq!(len, 10);
+            assert!(matches!(
+                buf.try_into(),
+                Ok(ProtoEvent::PlacementAck { time: 5, result }) if result == expected
+            ));
+            buf[9] = 3;
+            assert!(ProtoEvent::try_from(buf).is_err());
+        }
+    }
+
+    #[test]
+    fn invalid_ranges_are_rejected() {
+        let (valid, _) = encode(ProtoEvent::Placement {
+            pos: Position::Left,
+            range: EdgeRange::FULL,
+            time: 1,
+        });
+        for (start, end) in [(0.5, 0.5), (1., 2.), (f32::NAN, 1.), (0., f32::INFINITY)] {
+            let mut buf = valid;
+            buf[2..6].copy_from_slice(&f32::to_be_bytes(start));
+            buf[6..10].copy_from_slice(&f32::to_be_bytes(end));
+            assert!(ProtoEvent::try_from(buf).is_err(), "{start} {end}");
+        }
+    }
+
     /// ids must stay the same to be understood by older versions
     #[test]
     fn event_ids_are_stable() {
@@ -510,6 +628,21 @@ mod tests {
             (ProtoEvent::Hello { commit: [0; 8] }, 11),
             (ProtoEvent::LeaveAt { fraction: 0. }, 13),
             (display(0, 1, DISPLAY), 14),
+            (
+                ProtoEvent::Placement {
+                    pos: Position::Left,
+                    range: EdgeRange::FULL,
+                    time: 0,
+                },
+                15,
+            ),
+            (
+                ProtoEvent::PlacementAck {
+                    time: 0,
+                    result: PlacementResult::Applied,
+                },
+                16,
+            ),
         ] {
             assert_eq!(encode(event).0[0], id, "{event}");
         }
