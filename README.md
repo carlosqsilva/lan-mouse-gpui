@@ -39,11 +39,6 @@ Windows, X11 and wlroots based compositors are not supported. Use
 
 For more detailed information about os support see [Detailed OS Support](#detailed-os-support)
 
-### Android & IOS
-
-A proof of concept for an Android / IOS Application by [rohitsangwan01](https://github.com/rohitsangwan01) can be found [here](https://github.com/rohitsangwan01/lan-mouse-mobile).
-It can be used as a remote control for any device supported by Lan Mouse.
-
 ## Installation
 
 ```sh
@@ -63,98 +58,6 @@ Run the same command again to update or remove Lan Mouse. Your settings in `~/.c
 > ```sh
 > sudo firewall-cmd --permanent --add-port=4242/udp && sudo firewall-cmd --reload
 > ```
-
-### Without the script
-
-<details>
-    <summary>Linux</summary>
-
-The [releases section](https://github.com/carlosqsilva/lan-mouse-gpui/releases) has an AppImage and a plain binary,
-each for `amd64` and `arm64`. To run the AppImage:
-
-```sh
-chmod +x lan-mouse-linux-amd64.AppImage
-./lan-mouse-linux-amd64.AppImage
-```
-
-Both need `libxkbcommon`, which is already installed on systems with KDE Plasma.
-See [Manual Installation](#manual-installation) for the icons, desktop entry and firewall.
-</details>
-
-<details>
-    <summary>MacOS</summary>
-
-- Download `lan-mouse-macos-arm64.zip` from the [releases section](https://github.com/carlosqsilva/lan-mouse-gpui/releases) (Apple silicon only)
-- Unzip it
-- Remove the quarantine with `xattr -rd com.apple.quarantine "Lan Mouse.app"`.
-  The app is not notarized by Apple, so macOS otherwise refuses to open it, saying that it could not be checked for malware.
-  Alternatively, try to open it once and then click "Open Anyway" in System Settings → Privacy & Security.
-- Launch the app
-- Use the menu bar item to open the settings window or quit Lan Mouse. Bundled macOS builds run as a menu bar app and do not keep a Dock icon visible.
-- Grant accessibility permissions in System Preferences
-
-</details>
-
-### Manual Installation
-
-<details>
-    <summary>Install the files yourself or compile from source</summary>
-
-The `lan-mouse` binary can be downloaded from the releases page or compiled from source (see below).
-For compiling, first [install the necessary dependencies](#dependencies--compiling-from-source).
-
-#### Installing desktop file, app icon and firewall rules (optional)
-```sh
-# install lan-mouse (replace path/to/ with the correct path)
-sudo cp path/to/lan-mouse /usr/local/bin/
-
-# install app icon and tray icon
-sudo mkdir -p /usr/local/share/icons
-sudo cp -r resources/icons/hicolor /usr/local/share/icons
-
-# install desktop entry
-sudo mkdir -p /usr/local/share/applications
-sudo cp carlosqsilva.LanMouse.desktop /usr/local/share/applications
-
-# when using firewalld: install firewall rule
-sudo cp firewall/lan-mouse.xml /etc/firewalld/services
-# -> enable the service in firewalld settings
-```
-
-Instead of downloading from the releases, the `lan-mouse` binary
-can be easily compiled via cargo:
-
-#### Compiling and installing manually:
-```sh
-# compile in release mode
-cargo build --release
-
-# install lan-mouse
-sudo cp target/release/lan-mouse /usr/local/bin/
-```
-
-#### Compiling and installing via cargo:
-```sh
-# run in the root of this repository, will end up in ~/.cargo/bin
-cargo install --path .
-```
-
-#### Conditional compilation
-Support for other platforms is omitted automatically based on the active
-rust toolchain.
-
-Additionally, available backends and frontends can be configured manually via
-[cargo features](https://doc.rust-lang.org/cargo/reference/features.html).
-
-E.g. the following command produces an executable without the graphical frontend, which is based on [GPUI](https://www.gpui.rs):
-```sh
-cargo build --no-default-features --features libei_capture,libei_emulation
-```
-
-For a detailed list of available features, checkout the [Cargo.toml](./Cargo.toml)
-</details>
-
-
 
 ## Development
 
@@ -213,6 +116,12 @@ sudo pacman -S base-devel fontconfig libxkbcommon
 sudo dnf install gcc gcc-c++ pkgconf fontconfig-devel libxkbcommon-devel
 ```
 </details>
+
+On Linux, build it with the following command. The binary is `target/release/lan-mouse`.
+
+```sh
+cargo build --release
+```
 
 ## Usage
 <details>
@@ -293,22 +202,6 @@ Lan Mouse logs to the terminal it is started from.
 The log level is set with the environment variable `LAN_MOUSE_LOG_LEVEL`
 (`error`, `warn`, `info`, `debug` or `trace`).
 </details>
-
-## Systemd Service
-
-In order to start lan-mouse with a graphical session automatically,
-the [systemd-service](service/lan-mouse.service) can be used:
-
-Copy the file to `~/.config/systemd/user/` and enable the service:
-
-```sh
-cp service/lan-mouse.service ~/.config/systemd/user
-systemctl --user daemon-reload
-systemctl --user enable --now lan-mouse.service
-```
-> [!Important]
-> Make sure to point `ExecStart=/usr/bin/lan-mouse daemon` to the actual `lan-mouse` binary (in case it is not under `/usr/bin`, e.g. when installed manually.
-
 
 ## Configuration
 To automatically load clients on startup, the file `$XDG_CONFIG_HOME/lan-mouse/config.toml` is parsed.
