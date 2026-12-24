@@ -211,6 +211,9 @@ parentheses, which is the one you gave the device when allowing it to control th
 Arranging them on one computer is enough: if the other one has this computer in its list too and allows it to connect,
 it is updated to match.
 
+KDE asks whether Lan Mouse may capture input when it starts. To be asked only once, tick
+`Allow the application to do this without asking next time` before clicking `Allow`.
+
 The cursor enters the other device at the same relative height (or width) where it left this one, if both run
 a version supporting this.
 

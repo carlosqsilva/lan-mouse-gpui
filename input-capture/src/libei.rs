@@ -1,12 +1,9 @@
-use ashpd::{
-    desktop::{
-        Session,
-        input_capture::{
-            Activated, ActivatedBarrier, Barrier, BarrierID, Capabilities, CreateSessionOptions,
-            InputCapture, Region, ReleaseOptions, Zones,
-        },
+use ashpd::desktop::{
+    PersistMode, Session,
+    input_capture::{
+        Activated, ActivatedBarrier, Barrier, BarrierID, Capabilities, CreateSessionOptions,
+        InputCapture, Region, ReleaseOptions, StartOptions, Zones,
     },
-    enumflags2::BitFlags,
 };
 use async_trait::async_trait;
 use futures::{FutureExt, StreamExt};
@@ -18,9 +15,10 @@ use reis::{
 use std::{
     cell::Cell,
     collections::HashMap,
-    env, io,
+    env, fs, io,
     num::NonZeroU32,
     os::unix::net::UnixStream,
+    path::PathBuf,
     pin::Pin,
     rc::Rc,
     sync::{Arc, LazyLock, Mutex},
@@ -220,20 +218,67 @@ async fn update_barriers(
     Ok((barriers, id_map, displays))
 }
 
+/// Where the token to restore the permission is saved, next to the one of the emulation.
+fn token_path() -> Option<PathBuf> {
+    let cache_dir = env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".cache")))?;
+    Some(cache_dir.join("lan-mouse").join("input-capture.token"))
+}
+
+fn read_token() -> Option<String> {
+    let token = fs::read_to_string(token_path()?).ok()?;
+    Some(token.trim().to_owned()).filter(|token| !token.is_empty())
+}
+
+fn write_token(token: &str) -> io::Result<()> {
+    let path = token_path().ok_or(io::ErrorKind::NotFound)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, token)
+}
+
+/// Asks for permission, unless the user allowed to restore it.
 async fn create_session(
     input_capture: &InputCapture,
     window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
-) -> std::result::Result<(Session<InputCapture>, BitFlags<Capabilities>), ashpd::Error> {
+) -> std::result::Result<Session<InputCapture>, ashpd::Error> {
     log::debug!("creating input capture session: {window_identifier:?}");
     let window_identifier = window_identifier.lock().unwrap().clone();
-    let create_session_options = CreateSessionOptions::default().set_capabilities(
-        Capabilities::Keyboard | Capabilities::Pointer | Capabilities::Touchscreen,
-    );
-    let ashpd_window_identifier: Option<ashpd::WindowIdentifier> =
-        window_identifier.map(|i| i.into());
-    input_capture
-        .create_session(ashpd_window_identifier.as_ref(), create_session_options)
-        .await
+    let window_identifier: Option<ashpd::WindowIdentifier> = window_identifier.map(|i| i.into());
+    let capabilities = Capabilities::Keyboard | Capabilities::Pointer | Capabilities::Touchscreen;
+
+    let session = match input_capture.create_session2(Default::default()).await {
+        Ok(session) => session,
+        Err(ashpd::Error::RequiresVersion(..)) => {
+            log::debug!("the portal can't restore the permission for input capture");
+            let options = CreateSessionOptions::default().set_capabilities(capabilities);
+            let (session, _) = input_capture
+                .create_session(window_identifier.as_ref(), options)
+                .await?;
+            return Ok(session);
+        }
+        Err(e) => return Err(e),
+    };
+
+    let options = StartOptions::default()
+        .set_capabilities(capabilities)
+        .set_persist_mode(PersistMode::ExplicitlyRevoked)
+        .set_restore_token(read_token());
+    log::info!("requesting permission for input capture");
+    let response = input_capture
+        .start(&session, window_identifier.as_ref(), options)
+        .await?
+        .response()?;
+
+    // a token is only valid once
+    if let Some(token) = response.restore_token() {
+        if let Err(e) = write_token(token) {
+            log::warn!("failed to save the input capture token: {e}");
+        }
+    }
+    Ok(session)
 }
 
 type Eis = (ei::Context, Connection, EiConvertEventStream);
@@ -305,7 +350,7 @@ impl LibeiInputCapture {
         let first_session = create_session(&input_capture, window_identifier.clone()).await?;
 
         // barriers, which need the zones as well, are only set up once there is a client
-        match get_zones(&input_capture, &first_session.0).await {
+        match get_zones(&input_capture, &first_session).await {
             Ok(zones) => displays.set(&to_displays(&zones)),
             Err(e) => log::warn!("could not get the displays: {e}"),
         }
@@ -348,14 +393,14 @@ async fn do_capture(
     input_capture: InputCapture,
     mut capture_event: Receiver<LibeiNotifyEvent>,
     notify_release: Arc<Release>,
-    session: Option<(Session<InputCapture>, BitFlags<Capabilities>)>,
+    session: Option<Session<InputCapture>>,
     event_tx: Sender<(Position, CaptureEvent)>,
     cancellation_token: CancellationToken,
     window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
     exits: Exits,
     report_displays: Displays,
 ) -> Result<(), CaptureError> {
-    let mut session = session.map(|(session, _)| PermittedSession { session, eis: None });
+    let mut session = session.map(|session| PermittedSession { session, eis: None });
 
     let input_capture = &input_capture;
     let mut active_clients: Vec<Position> = vec![];
@@ -398,9 +443,7 @@ async fn do_capture(
             let mut current = match session.take() {
                 Some(s) => s,
                 None => PermittedSession {
-                    session: create_session(input_capture, window_identifier.clone())
-                        .await?
-                        .0,
+                    session: create_session(input_capture, window_identifier.clone()).await?,
                     eis: None,
                 },
             };

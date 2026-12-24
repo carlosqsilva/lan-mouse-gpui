@@ -87,7 +87,8 @@ The arrangement in the window (`lan-mouse-gpui/src/arrangement`) only changes th
 the range of a client, there is no other saved position.
 
 The portal on KDE only accepts barriers along entire edges, so the capture is released again if the edge is crossed where no client is.
-KDE asks for permission for every new capture session, so the session is kept when clients change. Moving a client along
+KDE asks for permission for every new capture session, unless the user allows to restore it. The token for that is saved in
+`~/.cache/lan-mouse/input-capture.token` and replaced with each session. Older portals always ask, so the session is kept when clients change. Moving a client along
 its side doesn't change the barriers at all.
 
 If two devices are configured to control each other, returning to the controlling device
