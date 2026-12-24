@@ -1,14 +1,9 @@
 use std::collections::BTreeMap;
 
 use gpui_kit::base::{Tab, Tabs};
-use gpui_kit::component::{
-    Sizable,
-    alert::Alert,
-    button::{Button as OldButton, ButtonVariants},
-    scroll::ScrollableElement,
-};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{prelude::FluentBuilder, *};
-use lan_mouse_ipc::{ClientHandle, Status};
+use lan_mouse_ipc::ClientHandle;
 
 use crate::{
     access::{AllowedDevices, Requests},
@@ -16,6 +11,7 @@ use crate::{
     client_row::ClientRow,
     controls::{Button, ICON, Icon, card, heading, scroll_list},
     daemon::Daemon,
+    problems,
     style::{self, PlatformStyle, style},
 };
 
@@ -32,6 +28,8 @@ pub struct MainView {
     arrangement: Entity<Arrangement>,
     requests: Entity<Requests>,
     allowed_devices: Entity<AllowedDevices>,
+    /// whether the original text of an error is shown
+    error_details: bool,
     rows_scroll: ScrollHandle,
     /// only for windows that are too small for everything but the list
     page_scroll: ScrollHandle,
@@ -47,6 +45,7 @@ impl MainView {
 
         let daemon = Daemon::global(cx);
         cx.observe_in(&daemon, window, |this, _, window, cx| {
+            this.error_details &= this.daemon.read(cx).error.is_some();
             this.update_rows(window, cx);
         })
         .detach();
@@ -72,6 +71,7 @@ impl MainView {
             rows: Default::default(),
             requests: cx.new(|cx| Requests::new(window, cx)),
             allowed_devices,
+            error_details: false,
             rows_scroll: Default::default(),
             page_scroll: Default::default(),
         };
@@ -288,116 +288,9 @@ impl MainView {
         ]
     }
 
-    #[cfg(target_os = "macos")]
-    fn accessibility_alert() -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap_2()
-            .child(
-                Alert::warning(
-                    "accessibility",
-                    "Turn on Lan Mouse in System Settings → Privacy & Security → Accessibility. \
-                     If you started it from a terminal, turn on the terminal instead. \
-                     Lan Mouse continues by itself.",
-                )
-                .title("Lan Mouse needs your permission"),
-            )
-            .child(
-                div().flex().justify_end().child(
-                    OldButton::new("open-settings")
-                        .primary()
-                        .small()
-                        .label("Open System Settings")
-                        .on_click(|_, _, _| crate::macos_accessibility::open_settings()),
-                ),
-            )
-    }
-
-    fn disabled_alert(
-        &self,
-        id: &'static str,
-        message: &'static str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Alert::warning((id, 0usize), message)),
-            )
-            .child(
-                OldButton::new(id)
-                    .small()
-                    .label("Try again")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.daemon.update(cx, |daemon, cx| daemon.retry_input(cx));
-                    })),
-            )
-    }
-}
-
-impl MainView {
-    fn render_messages(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let daemon = self.daemon.read(cx);
-        let connected = daemon.is_connected();
-        let accessibility = daemon.accessibility;
-        let mut messages = Vec::new();
-        #[cfg(target_os = "macos")]
-        if !accessibility {
-            messages.push(Self::accessibility_alert().into_any_element());
-        }
-        let capture_disabled = accessibility && daemon.capture == Some(Status::Disabled);
-        let emulation_disabled = accessibility && daemon.emulation == Some(Status::Disabled);
-        let error = daemon.error.clone();
-        if !connected {
-            if daemon.starting {
-                messages.push(div().child("Starting…").into_any_element());
-            } else if accessibility {
-                messages.push(
-                    OldButton::new("start")
-                        .label("Start")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.daemon
-                                .update(cx, |daemon, cx| daemon.start_service(cx));
-                        }))
-                        .into_any_element(),
-                );
-            }
-            return messages;
-        }
-        if let Some(error) = error {
-            let alert = Alert::error("error", error).on_close(cx.listener(|this, _, _, cx| {
-                this.daemon.update(cx, |daemon, cx| {
-                    daemon.error = None;
-                    cx.notify();
-                });
-            }));
-            messages.push(alert.into_any_element());
-        }
-        for (disabled, id, message) in [
-            (
-                capture_disabled,
-                "enable-capture",
-                "Input capture is off: this computer can't control other devices.",
-            ),
-            (
-                emulation_disabled,
-                "enable-emulation",
-                "Input emulation is off: other devices can't control this computer.",
-            ),
-        ] {
-            if disabled {
-                messages.push(self.disabled_alert(id, message, cx).into_any_element());
-            }
-        }
-        messages
+    pub fn toggle_error_details(&mut self, cx: &mut Context<Self>) {
+        self.error_details = !self.error_details;
+        cx.notify();
     }
 }
 
@@ -409,7 +302,7 @@ impl Render for MainView {
         } = style;
         let connected = self.daemon.read(cx).is_connected();
         let content = match (connected, self.page) {
-            (false, _) => Vec::new(),
+            (false, _) => vec![problems::not_connected(&self.daemon, cx)],
             (true, Page::Devices) => self.render_devices(&style, cx),
             (true, Page::ThisComputer) => {
                 let mut parts = vec![self.requests.clone().into_any_element()];
@@ -419,6 +312,10 @@ impl Render for MainView {
                 );
                 parts
             }
+        };
+        let messages = match connected {
+            true => problems::messages(self.error_details, &self.daemon, cx),
+            false => Vec::new(),
         };
         let page = div()
             .id(match self.page {
@@ -433,7 +330,7 @@ impl Render for MainView {
             .pt(metrics.content_top)
             .px(metrics.content_padding)
             .pb(metrics.content_padding)
-            .children(self.render_messages(cx))
+            .children(messages)
             .children(content);
         div()
             .id("main")

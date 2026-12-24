@@ -16,6 +16,7 @@ mod macos_colors;
 #[cfg_attr(not(feature = "driver"), allow(dead_code))]
 mod macos_status_item;
 mod main_view;
+mod problems;
 #[cfg(target_os = "linux")]
 mod single_instance;
 mod style;

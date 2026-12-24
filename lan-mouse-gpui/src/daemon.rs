@@ -207,6 +207,11 @@ impl Daemon {
         }
     }
 
+    pub fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        cx.notify();
+    }
+
     pub fn change_port(&mut self, port: u16) {
         self.requested_port = Some(port);
         self.request(FrontendRequest::ChangePort(port));

@@ -14,6 +14,8 @@ use gpui_kit::{prelude::FluentBuilder, *};
 use crate::style::{Metrics, PlatformStyle, style};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type ToggleHandler = Box<dyn Fn(bool, &mut Window, &mut App)>;
+type SelectHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
 macro_rules! icons {
     ($($name:ident: $file:literal,)*) => {
@@ -244,7 +246,7 @@ pub struct Switch {
     id: ElementId,
     checked: bool,
     label: SharedString,
-    on_change: Box<dyn Fn(bool, &mut Window, &mut App)>,
+    on_change: ToggleHandler,
 }
 
 impl Switch {
@@ -318,7 +320,7 @@ pub struct Radio {
     id: ElementId,
     checked: bool,
     label: SharedString,
-    on_select: Box<dyn Fn(&mut Window, &mut App)>,
+    on_select: SelectHandler,
 }
 
 impl Radio {
@@ -670,10 +672,14 @@ impl RenderOnce for Message {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = style(cx);
         let colors = style.colors;
-        let icon_size = px(26.);
+        let (icon_size, gap) = match style.is_macos() {
+            true => (px(26.), px(10.)),
+            false => (px(20.), px(8.)),
+        };
         let icon = match self.severity {
             Severity::Warning => warning_icon(icon_size, &style),
-            Severity::Error => error_icon(px(24.), &style),
+            // a circle looks larger than a triangle
+            Severity::Error => error_icon(icon_size - px(2.), &style),
         };
         let text = match style.is_macos() {
             true => small_text(&style),
@@ -695,10 +701,9 @@ impl RenderOnce for Message {
             .bg(bg)
             .border_color(border)
             .mb(px(14.))
-            .px(px(12.))
-            .pt(px(11.))
-            .pb(px(11.))
-            .gap(px(9.))
+            .px(if style.is_macos() { px(13.) } else { px(11.) })
+            .py(px(11.))
+            .gap(gap)
             .child(
                 div()
                     .flex()
