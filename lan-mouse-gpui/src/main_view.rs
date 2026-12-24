@@ -14,7 +14,7 @@ use crate::{
     access::{AllowedDevices, Requests},
     arrangement::{Arrangement, DeviceClicked},
     client_row::ClientRow,
-    controls::{Button, ICON, Icon, card, heading, scroll_list, small_text},
+    controls::{Button, ICON, Icon, card, heading, scroll_list},
     daemon::Daemon,
     style::{self, PlatformStyle, style},
 };
@@ -89,6 +89,8 @@ impl MainView {
                 Some(row) => row.update(cx, |row, cx| row.refresh(window, cx)),
                 None => {
                     let row = cx.new(|cx| ClientRow::new(handle, window, cx));
+                    cx.observe(&row, |this, _, cx| this.update_selection(cx))
+                        .detach();
                     self.rows.insert(handle, row);
                 }
             }
@@ -97,7 +99,16 @@ impl MainView {
         if let Some(handle) = created {
             self.edit(handle, window, cx);
         }
+        self.update_selection(cx);
         cx.notify();
+    }
+
+    /// Highlights the devices whose settings are open.
+    fn update_selection(&mut self, cx: &mut Context<Self>) {
+        let open = self.rows.iter().filter(|(_, row)| row.read(cx).is_open());
+        let open = open.map(|(handle, _)| *handle).collect();
+        self.arrangement
+            .update(cx, |arrangement, cx| arrangement.set_selected(open, cx));
     }
 
     /// Opens the settings of a device.
@@ -254,7 +265,9 @@ impl MainView {
         let rows = self.rows.values();
         let list = match self.rows.len() {
             0 => card(style).px(px(12.)).py(px(11.)).child(
-                small_text(style).child("No devices yet. Add the computer you want to control."),
+                div()
+                    .text_color(style.colors.text_secondary)
+                    .child("No devices yet. Add the computer you want to control."),
             ),
             n => scroll_list(
                 "devices",

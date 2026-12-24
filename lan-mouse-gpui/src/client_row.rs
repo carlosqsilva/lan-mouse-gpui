@@ -1,19 +1,21 @@
 use std::time::Duration;
 
-use gpui_kit::component::{
-    ActiveTheme, IconName, Sizable,
-    button::{Button, ButtonVariants},
-    input::{Input, InputEvent, InputState},
-    radio::{Radio, RadioGroup},
-    switch::Switch,
-};
+use gpui_kit::base::{self, RadioGroup};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use lan_mouse_ipc::{
     ClientConfig, ClientHandle, ClientState, DEFAULT_PORT, EdgeRange, FrontendRequest,
     PlacementReply, Position,
 };
 
-use crate::daemon::Daemon;
+use crate::{
+    controls::{
+        Button, ICON, Icon, Marker, Radio, Switch, TextField, field_error,
+        status_line, warning_icon,
+    },
+    daemon::Daemon,
+    style::{PlatformStyle, style},
+};
 
 /// The daemon saves its configuration and looks up the address on every
 /// change, so wait for a pause instead of sending every key press.
@@ -100,6 +102,10 @@ impl ClientRow {
         cx.notify();
     }
 
+    pub fn is_open(&self) -> bool {
+        self.expanded
+    }
+
     pub fn set_removed(&mut self) {
         self.removed = true;
     }
@@ -153,70 +159,163 @@ impl ClientRow {
         &self,
         config: &ClientConfig,
         state: &ClientState,
+        status: &ClientStatus,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let handle = self.handle;
-        let label = |text: &'static str| div().w_20().flex_none().text_sm().child(text);
-        let field = || div().flex().items_center().gap_2();
+        let style = style(cx);
+        let metrics = style.metrics;
+        let name = device_name(config);
+        let row = || div().flex().gap(px(12.));
+        let label = |text: &'static str| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_end()
+                .w(px(72.))
+                .h(metrics.control_height)
+                .child(text)
+        };
+        let field = |text: &'static str| row().child(label(text));
+        // aligned with the fields
+        let below = || row().child(div().flex_none().w(px(72.)));
+
+        let unknown_name = *status == ClientStatus::NoAddress;
+        let hostname = TextField::new(&self.hostname, "Hostname").error(unknown_name);
+        let hostname = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(6.))
+            .child(hostname)
+            .children(unknown_name.then(|| {
+                field_error(
+                    "Check the spelling, or enter the IP address instead.",
+                    cx,
+                )
+            }));
+        let position = RadioGroup::new(("position", handle))
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .h(metrics.control_height)
+            .aria_label("Position")
+            .children(POSITIONS.map(|(pos, name)| {
+                let this = cx.weak_entity();
+                Radio::new((name, handle), config.pos == pos, name, move |_, cx| {
+                    let _ = this.update(cx, |this, cx| this.use_whole_side(pos, cx));
+                })
+            }));
+        let whole_side = (!config.range.is_full()).then(|| {
+            let pos = config.pos;
+            below().child(
+                Button::new(("whole-side", handle), "Use whole side")
+                    .on_click(cx.listener(move |this, _, _, cx| this.use_whole_side(pos, cx))),
+            )
+        });
+        let place_taken = (state.placement_reply == Some(PlacementReply::Kept)).then(|| {
+            below().child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(div().pt(px(1.)).child(warning_icon(ICON, &style)))
+                    .child(div().flex_1().min_w_0().child(format!(
+                        "Another device already has this place on {name}. \
+                         That computer keeps its own arrangement."
+                    ))),
+            )
+        });
+        let delete = Button::new(("delete", handle), "Delete")
+            .icon(Icon::Trash)
+            .destructive()
+            .accessibility_label(format!("Delete {name}"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.request(FrontendRequest::Delete(handle), cx);
+            }));
+
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(metrics.field_gap)
+            .pl(px(12.))
+            .pr(px(14.))
+            .pt(px(4.))
+            .pb(px(12.))
+            .children(self.render_advice(status, &name, &style))
+            .child(field("Hostname").child(hostname))
             .child(
-                field()
-                    .child(label("Hostname"))
-                    .child(div().flex_1().child(Input::new(&self.hostname))),
-            )
-            .child(
-                field()
-                    .child(label("Port"))
-                    .child(div().flex_1().child(Input::new(&self.port))),
-            )
-            .child(
-                field().child(label("Position")).child(
-                    RadioGroup::horizontal(("position", handle))
-                        .children(POSITIONS.map(|(_, name)| Radio::new(name).label(name)))
-                        .selected_index(POSITIONS.iter().position(|(pos, _)| *pos == config.pos))
-                        .on_change(cx.listener(move |this, index: &usize, _, cx| {
-                            let (pos, _) = POSITIONS[*index];
-                            this.use_whole_side(pos, cx);
-                        })),
+                field("Port").child(
+                    div()
+                        .w(px(96.))
+                        .child(TextField::new(&self.port, format!("Port of {name}"))),
                 ),
             )
-            .children((!config.range.is_full()).then(|| {
-                let pos = config.pos;
-                field().child(label("")).child(
-                    Button::new(("whole-side", handle))
-                        .small()
-                        .label("Use whole side")
-                        .on_click(cx.listener(move |this, _, _, cx| this.use_whole_side(pos, cx))),
+            .child(field("Position").child(position))
+            .children(whole_side)
+            .children(place_taken)
+            .child(div().flex().justify_end().child(delete))
+    }
+
+    /// What to do about the status, if it does not say so itself.
+    fn render_advice(
+        &self,
+        status: &ClientStatus,
+        name: &str,
+        style: &PlatformStyle,
+    ) -> Option<impl IntoElement> {
+        let mut settings = None;
+        let advice = match status {
+            ClientStatus::EmulationDisabled => {
+                format!("Input emulation is off there. Open Lan Mouse on {name} and choose Try Again.")
+            }
+            // the device answered, so it is neither off nor blocked
+            ClientStatus::Failed(error) if error.contains("refused") => {
+                format!("{name} refused the connection. Allow this computer in Lan Mouse there.")
+            }
+            ClientStatus::Failed(_) => {
+                let blocked = match style.is_macos() {
+                    true => {
+                        "If other apps can reach it, turn on Lan Mouse under Local Network."
+                    }
+                    false => {
+                        "If other apps can reach it, check the firewall on both computers."
+                    }
+                };
+                #[cfg(target_os = "macos")]
+                if style.is_macos() {
+                    settings = Some(
+                        Button::new(
+                            ("local-network", self.handle),
+                            "Open Local Network Settings",
+                        )
+                        .on_click(|_, _, _| {
+                            crate::macos_accessibility::open_local_network_settings()
+                        }),
+                    );
+                }
+                format!(
+                    "No answer. Check that the device is on and Lan Mouse is running there. \
+                     {blocked}"
                 )
-            }))
-            .children(
-                (state.placement_reply == Some(PlacementReply::Kept)).then(|| {
-                    field().child(label("")).child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .text_color(cx.theme().warning)
-                            .child(
-                                "The other computer keeps its own arrangement: \
-                             the place is taken there.",
-                            ),
-                    )
-                }),
-            )
-            .child(
-                div().flex().justify_end().child(
-                    Button::new(("delete", handle))
-                        .danger()
-                        .small()
-                        .label("Delete")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.request(FrontendRequest::Delete(handle), cx);
-                        })),
-                ),
-            )
+            }
+            _ => return None,
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(9.))
+                // aligned with the name
+                .pl(px(28.))
+                .pb(px(5.))
+                .child(div().w_full().child(advice))
+                .children(settings),
+        )
     }
 }
 
@@ -226,69 +325,84 @@ impl Render for ClientRow {
         let Some((config, state)) = self.daemon.read(cx).clients.get(&handle).cloned() else {
             return div();
         };
+        let style = style(cx);
+        let PlatformStyle {
+            colors, metrics, ..
+        } = style;
         let name = device_name(&config);
         let status = ClientStatus::new(&config, &state);
-        let theme = cx.theme();
-        let status_color = match status {
-            ClientStatus::Connected => theme.success,
-            ClientStatus::Failed(_) | ClientStatus::EmulationDisabled => theme.danger,
-            _ => theme.muted_foreground,
-        };
+        let status_text = status.text(config.pos);
         let icon = match self.expanded {
-            true => IconName::ChevronDown,
-            false => IconName::ChevronRight,
+            true => Icon::ChevronDown,
+            false => Icon::ChevronRight,
         };
+
+        let header = base::Button::new(("expand", handle))
+            .accessibility_label(format!("Settings of {name}, {status_text}"))
+            .aria_expanded(self.expanded)
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .justify_start()
+            .gap(px(12.))
+            .pl(px(12.))
+            .rounded(metrics.control_radius)
+            // the ring is inside of the row, the list would cut it off
+            .focus_visible(|this| {
+                this.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), colors.focus_ring)
+                        .spread_radius(metrics.focus_ring)
+                        .inset(),
+                ])
+            })
+            .line_height(metrics.line)
+            .child(icon.view(ICON, colors.text_secondary))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(name.clone()))
+                    .child(status_line(
+                        ("status", handle),
+                        status.marker(),
+                        status_text,
+                        cx,
+                    )),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.expanded = !this.expanded;
+                cx.notify();
+            }));
+        let this = cx.weak_entity();
+        let switch = Switch::new(
+            ("active", handle),
+            state.active,
+            format!("Use {name}"),
+            move |active, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.request(FrontendRequest::Activate(handle, active), cx);
+                });
+            },
+        );
 
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .gap_3()
-            .p_3()
-            .border_1()
-            .border_color(theme.border)
-            .rounded_md()
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new(("expand", handle))
-                            .ghost()
-                            .small()
-                            .icon(icon)
-                            .aria_expanded(self.expanded)
-                            .accessibility_label(format!("Settings of {name}"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.expanded = !this.expanded;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().child(name.clone()))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(status_color)
-                                    .child(status.text(config.pos)),
-                            ),
-                    )
-                    .child(
-                        Switch::new(("active", handle))
-                            .checked(state.active)
-                            .accessibility_label(format!("Use {name}"))
-                            .on_change(cx.listener(move |this, active: &bool, _, cx| {
-                                this.request(FrontendRequest::Activate(handle, *active), cx);
-                            })),
-                    ),
+                    .gap(px(12.))
+                    .h(metrics.device_row_height)
+                    .pr(px(14.))
+                    .child(header)
+                    .child(switch),
             )
             .children(
                 self.expanded
-                    .then(|| self.render_settings(&config, &state, cx)),
+                    .then(|| self.render_settings(&config, &state, &status, cx)),
             )
     }
 }
@@ -298,6 +412,21 @@ pub fn device_name(config: &ClientConfig) -> String {
         Some(hostname) => hostname.clone(),
         None => "New device".into(),
     }
+}
+
+/// Without the part that is the same for all devices, for places where there
+/// is little space.
+pub fn short_name(config: &ClientConfig) -> String {
+    let mut name = device_name(config);
+    if let Some(short) = name.strip_suffix(".local").filter(|name| !name.is_empty()) {
+        name.truncate(short.len());
+    }
+    name
+}
+
+/// Whether an active device can't be controlled.
+pub fn has_problem(config: &ClientConfig, state: &ClientState) -> bool {
+    ClientStatus::new(config, state).marker() == Marker::Problem
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -332,23 +461,22 @@ impl ClientStatus {
         }
     }
 
+    fn marker(&self) -> Marker {
+        match self {
+            Self::Connected => Marker::Connected,
+            Self::Off | Self::Resolving | Self::Ready => Marker::Idle,
+            Self::NoAddress | Self::Failed(_) | Self::EmulationDisabled => Marker::Problem,
+        }
+    }
+
+    /// The settings of the device tell what to do about it.
     fn text(&self, pos: Position) -> String {
         match self {
             Self::Off => "Off".into(),
             Self::Resolving => "Looking up the address…".into(),
-            Self::NoAddress => "No address found for this hostname".into(),
-            // a device that answers is not blocked by macOS
-            Self::Failed(error) if cfg!(target_os = "macos") && !error.contains("refused") => {
-                format!(
-                    "Can't reach this device: {error}. If other apps can, check Local Network \
-                 in System Settings → Privacy & Security."
-                )
-            }
-            Self::Failed(error) => format!("Can't reach this device: {error}"),
-            Self::EmulationDisabled => {
-                "Connected, but the device doesn't accept input (emulation is disabled there)"
-                    .into()
-            }
+            Self::NoAddress => "No device found with this name".into(),
+            Self::Failed(_) => "Can’t reach this device".into(),
+            Self::EmulationDisabled => "Connected, but not accepting input".into(),
             Self::Connected => "Connected".into(),
             Self::Ready => format!("Ready: move the cursor past the {pos} edge"),
         }
@@ -378,8 +506,8 @@ pub fn port_text(port: u16) -> String {
 mod tests {
     // not a glob: `gpui_kit::test` would replace the standard `#[test]`
     use super::{
-        ClientConfig, ClientState, ClientStatus, DEFAULT_PORT, parse_hostname, parse_port,
-        port_text,
+        ClientConfig, ClientState, ClientStatus, DEFAULT_PORT, has_problem, parse_hostname,
+        parse_port, port_text, short_name,
     };
 
     #[test]
@@ -397,6 +525,34 @@ mod tests {
     fn blank_hostnames_are_unset() {
         assert_eq!(parse_hostname("  "), None);
         assert_eq!(parse_hostname(" laptop "), Some("laptop".into()));
+    }
+
+    #[test]
+    fn short_names() {
+        let name = |hostname: Option<&str>| {
+            short_name(&ClientConfig {
+                hostname: hostname.map(Into::into),
+                ..Default::default()
+            })
+        };
+        assert_eq!(name(Some("laptop.local")), "laptop");
+        assert_eq!(name(Some("laptop.example.org")), "laptop.example.org");
+        assert_eq!(name(Some(".local")), ".local");
+        assert_eq!(name(None), "New device");
+    }
+
+    #[test]
+    fn only_active_devices_have_problems() {
+        let config = ClientConfig {
+            hostname: Some("laptop".into()),
+            ..Default::default()
+        };
+        let mut state = ClientState::default();
+        assert!(!has_problem(&config, &state));
+        state.active = true;
+        assert!(has_problem(&config, &state));
+        state.ips.insert([192, 168, 0, 2].into());
+        assert!(!has_problem(&config, &state));
     }
 
     #[test]

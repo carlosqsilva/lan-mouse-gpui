@@ -2,7 +2,7 @@
 //!
 //! The views read everything from here, so that one view tree fits all systems.
 
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::{Theme, ThemeMode, scroll::ScrollbarMode};
 use gpui_kit::*;
 
 /// Defines the colors once as `0xrrggbbaa` and once as used by the views.
@@ -551,6 +551,10 @@ fn update(dark: bool, cx: &mut App) {
         theme.scrollbar_thumb = colors.scrollbar_thumb;
         theme.scrollbar_thumb_hover = colors.scrollbar_thumb;
         theme.radius = metrics.control_radius;
+        // macOS has a setting for it, which is the default here
+        if platform == Platform::Kde {
+            theme.scrollbar_mode = ScrollbarMode::Always;
+        }
     });
     cx.refresh_windows();
 }
@@ -561,6 +565,10 @@ pub fn sync(window: &Window, cx: &mut App) {
 }
 
 fn is_dark(appearance: WindowAppearance) -> bool {
+    #[cfg(feature = "driver")]
+    if let Ok(appearance) = std::env::var("LAN_MOUSE_TEST_APPEARANCE") {
+        return appearance == "dark";
+    }
     matches!(
         appearance,
         WindowAppearance::Dark | WindowAppearance::VibrantDark

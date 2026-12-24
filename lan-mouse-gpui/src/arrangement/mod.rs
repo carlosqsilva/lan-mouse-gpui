@@ -3,17 +3,25 @@
 
 mod layout;
 
-use gpui_kit::component::ActiveTheme;
+use std::collections::BTreeSet;
+
 use gpui_kit::{prelude::FluentBuilder, *};
 use lan_mouse_ipc::{ClientHandle, DisplayGeometry, FrontendRequest};
 
-use crate::{client_row::device_name, daemon::Daemon};
+use crate::{
+    client_row::{has_problem, short_name},
+    controls::{error_icon, small_text},
+    daemon::Daemon,
+    style::{PlatformStyle, style},
+};
 use layout::{Block, Placement, Rect, View, block, drop_target, natural_size};
 
 const HEIGHT: f32 = 220.;
 const MARGIN: f64 = 10.;
+/// leaves space for the hint if there are no devices
+const EMPTY_MARGIN: f64 = 62.;
 /// height of a line of text in a block
-const LINE_HEIGHT: f64 = 16.;
+const LINE_HEIGHT: f64 = 14.;
 /// how close to another end a dragged device is aligned with it, on screen
 const SNAP: f64 = 8.;
 
@@ -42,6 +50,8 @@ pub struct Arrangement {
     drag: Option<Drag>,
     /// dropped, but not yet confirmed by the daemon
     dropped: Option<(ClientHandle, Placement)>,
+    /// devices whose settings are open
+    selected: BTreeSet<ClientHandle>,
 }
 
 struct Device {
@@ -50,6 +60,7 @@ struct Device {
     given_name: Option<String>,
     name: String,
     active: bool,
+    problem: bool,
     displays: Vec<DisplayGeometry>,
     placement: Placement,
     block: Block,
@@ -88,6 +99,14 @@ impl Arrangement {
             size: Size::default(),
             drag: None,
             dropped: None,
+            selected: Default::default(),
+        }
+    }
+
+    pub fn set_selected(&mut self, selected: BTreeSet<ClientHandle>, cx: &mut Context<Self>) {
+        if self.selected != selected {
+            self.selected = selected;
+            cx.notify();
         }
     }
 
@@ -111,8 +130,9 @@ impl Arrangement {
                         .given_name(state)
                         .filter(|name| Some(*name) != config.hostname.as_deref())
                         .map(|name| format!("({name})")),
-                    name: device_name(config),
+                    name: short_name(config),
                     active: state.active,
+                    problem: has_problem(config, state),
                     displays: state.displays.clone(),
                     placement,
                     block: block(&daemon.displays, &state.displays, placement)?,
@@ -129,7 +149,11 @@ impl Arrangement {
         }
         let blocks: Vec<_> = devices.iter().map(|d| d.block.clone()).collect();
         let size = (self.size.width.into(), self.size.height.into());
-        View::fit(&self.daemon.read(cx).displays, &blocks, size, MARGIN)
+        let margin = match devices.is_empty() {
+            true => EMPTY_MARGIN,
+            false => MARGIN,
+        };
+        View::fit(&self.daemon.read(cx).displays, &blocks, size, margin)
     }
 
     /// Returns what is shown at the cursor.
@@ -165,6 +189,7 @@ impl Arrangement {
                 width,
                 height,
             },
+            name: device.name,
         })
     }
 
@@ -222,13 +247,14 @@ impl Arrangement {
 
     fn render_device(&self, device: &Device, view: View, cx: &mut Context<Self>) -> AnyElement {
         let handle = device.handle;
-        let dragged = self.drag.as_ref().is_some_and(|d| d.handle == handle);
-        let theme = cx.theme();
-        let (color, text) = match device.active {
-            true => (theme.info, theme.background),
-            false => (theme.muted_foreground.opacity(0.4), theme.foreground),
+        let style = style(cx);
+        let colors = style.colors;
+        let selected = self.selected.contains(&handle);
+        let (bg, border, text) = match (selected, device.active) {
+            (true, _) => (colors.accent, colors.accent, colors.on_accent_text),
+            (false, true) => (colors.tint_bg, colors.accent, colors.tint_text),
+            (false, false) => (colors.off_bg, colors.control_outline_off, colors.off_text),
         };
-        let border = theme.background;
         let displays = &device.block.displays;
         // the largest one has the most space for the name
         let area = |i: &usize| displays[*i].width * displays[*i].height;
@@ -236,8 +262,27 @@ impl Arrangement {
             .rev()
             .max_by(|a, b| area(a).total_cmp(&area(b)))
             .unwrap_or(0);
+        let to_view = |display: &Rect| Rect {
+            x: display.x * view.scale,
+            y: display.y * view.scale,
+            width: display.width * view.scale,
+            height: display.height * view.scale,
+        };
+        // not even an ellipsis fits into smaller ones
+        let has_label = |display: Rect| display.width >= 30. && display.height >= LINE_HEIGHT + 4.;
+        let badge = device.problem.then(|| {
+            let display = to_view(&displays[named]);
+            error_icon(px(12.), &style)
+                .absolute()
+                .left(px(display.right() as f32 - 8.))
+                .top(px(display.y as f32 - 5.))
+        });
         let this = cx.weak_entity();
-        let state = if device.active { "" } else { ", off" };
+        let state = match (device.active, device.problem) {
+            (false, _) => ", off",
+            (true, true) => ", has a problem",
+            (true, false) => "",
+        };
         let label = match &device.given_name {
             Some(given_name) => format!("{} {given_name}", device.name),
             None => device.name.clone(),
@@ -248,44 +293,23 @@ impl Arrangement {
             .aria_label(format!("{label}, {}{state}", device.placement.pos))
             .cursor_grab()
             .children(displays.iter().enumerate().map(|(i, display)| {
-                let display = Rect {
-                    x: display.x * view.scale,
-                    y: display.y * view.scale,
-                    width: display.width * view.scale,
-                    height: display.height * view.scale,
-                };
+                let display = to_view(display);
                 let given_name = device
                     .given_name
                     .clone()
-                    .filter(|_| display.height >= 2. * LINE_HEIGHT);
-                place(div(), display)
-                    .bg(color)
-                    .border_1()
-                    .border_color(border)
-                    .rounded_sm()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .overflow_hidden()
-                    .px_0p5()
-                    .text_xs()
+                    .filter(|_| display.height >= 2. * LINE_HEIGHT + 4.);
+                tile(display, bg, border, &style)
                     .text_color(text)
-                    .when(i == named, |display| {
-                        let line = |text| {
-                            div()
-                                .max_w_full()
-                                .flex_none()
-                                .line_height(px(LINE_HEIGHT as f32))
-                                .truncate()
-                                .child(text)
-                        };
+                    .when(selected, |display| {
+                        display.font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(i == named && has_label(display), |display| {
                         display
-                            .child(line(device.name.clone()))
-                            .children(given_name.map(line))
+                            .child(tile_label(device.name.clone()))
+                            .children(given_name.map(tile_label))
                     })
             }))
-            .when(dragged, |block| block.opacity(0.8))
+            .children(badge)
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(DeviceClicked(handle))))
             .on_drag(DraggedDevice, move |_, cursor, _, cx| {
                 let image = this
@@ -296,6 +320,39 @@ impl Arrangement {
             })
             .into_any_element()
     }
+}
+
+/// A display, of this computer or of a device.
+fn tile(rect: Rect, bg: Hsla, border: Hsla, style: &PlatformStyle) -> Div {
+    // displays that touch each other get a gap in between
+    let gap = 1.;
+    let rect = Rect {
+        x: rect.x + gap,
+        y: rect.y + gap,
+        width: (rect.width - 2. * gap).max(1.),
+        height: (rect.height - 2. * gap).max(1.),
+    };
+    place(div(), rect)
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .rounded(style.metrics.tile_radius)
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .px(px(3.))
+        .text_size(px(11.))
+}
+
+fn tile_label(text: impl Into<SharedString>) -> Div {
+    div()
+        .max_w_full()
+        .flex_none()
+        .line_height(px(LINE_HEIGHT as f32))
+        .truncate()
+        .child(text.into())
 }
 
 fn place(element: Div, rect: Rect) -> Div {
@@ -313,6 +370,8 @@ impl Render for Arrangement {
         if !cx.has_active_drag() {
             self.drag = None;
         }
+        let style = style(cx);
+        let colors = style.colors;
         let area = div()
             .id("arrangement")
             .relative()
@@ -320,17 +379,15 @@ impl Render for Arrangement {
             .w_full()
             .h(px(HEIGHT))
             .overflow_hidden()
-            .rounded_md()
-            .bg(cx.theme().muted);
+            .rounded(style.metrics.card_radius)
+            .border_1()
+            .border_color(colors.card_border)
+            .bg(colors.arrangement_bg);
         let local = self.daemon.read(cx).displays.clone();
         if local.is_empty() {
-            return area
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Devices can be arranged here once input capture is on.");
+            return area.flex().items_center().justify_center().child(
+                small_text(&style).child("Devices can be arranged here once input capture is on."),
+            );
         }
 
         let this = cx.weak_entity();
@@ -352,40 +409,58 @@ impl Render for Arrangement {
 
         let mut devices = self.devices(cx);
         let view = self.view(&devices, cx);
-        // show where the dragged device will be, in front of the others
+        let mut hint = devices
+            .is_empty()
+            .then(|| "Devices you add appear here, next to this computer.".to_owned());
+        // the dragged device follows the cursor, here is where it will be
+        let mut target = None;
         if let Some(drag) = &self.drag {
             if let Some(index) = devices.iter().position(|d| d.handle == drag.handle) {
-                let mut device = devices.remove(index);
-                let target = drag.target.and_then(|target| {
-                    let block = block(&local, &device.displays, target)?;
-                    Some((target, block))
-                });
-                if let Some(target) = target {
-                    (device.placement, device.block) = target;
+                let device = devices.remove(index);
+                if let Some(placement) = drag.target {
+                    target = block(&local, &device.displays, placement);
+                    hint = Some(format!(
+                        "Release to place {} on the {} edge",
+                        device.name, placement.pos
+                    ));
                 }
-                devices.push(device);
             }
         }
+        let target = target.map(|target| {
+            place(div(), view.to_view(target.bounds))
+                .border_2()
+                .border_dashed()
+                .border_color(colors.accent)
+                .rounded(style.metrics.tile_radius)
+        });
         let devices: Vec<_> = devices
             .iter()
             .map(|device| self.render_device(device, view, cx))
             .collect();
-        let theme = cx.theme();
-        area.children(local.iter().map(|display| {
-            place(div(), view.to_view(display.into()))
-                .bg(theme.background)
-                .border_1()
-                .border_color(theme.muted_foreground)
-                .rounded_sm()
-                .flex()
-                .items_center()
-                .justify_center()
-                .overflow_hidden()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .when(local.len() == 1, |display| display.child("This computer"))
+        area.children(local.iter().enumerate().map(|(i, display)| {
+            tile(
+                view.to_view(display.into()),
+                colors.arrangement_own_screen_bg,
+                colors.control_outline_off,
+                &style,
+            )
+            .when(i == 0, |display| {
+                display.child(tile_label("This computer"))
+            })
         }))
         .children(devices)
+        .children(target)
+        .children(hint.map(|hint| {
+            small_text(&style)
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(if self.drag.is_some() { 14. } else { 30. }))
+                .px(px(12.))
+                .text_center()
+                .truncate()
+                .child(hint)
+        }))
         .on_drag_move(
             cx.listener(|this, event: &DragMoveEvent<DraggedDevice>, _, cx| {
                 this.drag_to(event.event.position - event.bounds.origin, cx);
@@ -395,20 +470,25 @@ impl Render for Arrangement {
     }
 }
 
-/// outline of the dragged device at the cursor
+/// the dragged device at the cursor
 #[derive(Default)]
 struct DragImage {
     /// relative to the block that was grabbed
     bounds: Rect,
+    name: String,
 }
 
 impl Render for DragImage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let style = style(cx);
+        let colors = style.colors;
         div().child(
-            place(div(), self.bounds)
-                .border_2()
-                .border_color(cx.theme().primary.opacity(0.5))
-                .rounded_sm(),
+            tile(self.bounds, colors.accent, colors.accent, &style)
+                .opacity(0.92)
+                .shadow_lg()
+                .text_color(colors.on_accent_text)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(tile_label(self.name.clone())),
         )
     }
 }

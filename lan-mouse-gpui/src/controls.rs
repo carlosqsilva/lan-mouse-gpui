@@ -436,7 +436,13 @@ impl RenderOnce for TextField {
             .border(width)
             .border_color(border)
             .bg(colors.field_bg)
-            .when(focused, |this| this.shadow(style.focus_ring()))
+            .when(focused, |this| {
+                // the border is already a part of it
+                let ring = metrics.focus_ring - if style.is_macos() { px(0.) } else { width };
+                this.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), colors.focus_ring).spread_radius(ring),
+                ])
+            })
             .child(Styled::h(input, metrics.control_height - width * 2.))
     }
 }
