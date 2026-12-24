@@ -5,6 +5,7 @@
 mod access;
 mod arrangement;
 mod client_row;
+mod controls;
 mod daemon;
 #[cfg(target_os = "macos")]
 mod macos_accessibility;
