@@ -107,7 +107,12 @@ impl MainView {
             .flex_none()
             .items_center()
             .gap_2()
-            .child(div().flex_1().child(Alert::warning((id, 0usize), message)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Alert::warning((id, 0usize), message)),
+            )
             .child(
                 Button::new(id)
                     .small()
@@ -154,7 +159,7 @@ impl Render for MainView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(Alert::warning(
+                    .child(div().flex_1().min_w_0().child(Alert::warning(
                         "not-running",
                         "Lan Mouse isn't running in the background.",
                     )))
