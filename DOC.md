@@ -97,6 +97,33 @@ Unknown messages are skipped. If one of the devices runs a version without these
 messages, or doesn't know its display geometry, the cursor continues from where it was
 last on the entered device and returns to where it had left.
 
+## Keeping the arrangement in sync
+The arrangement of the controlling device decides where the cursor crosses. If two devices
+can control each other, both arrangements should match, so a change is also sent to the
+device that was moved.
+
+| Message                               | Sent by         | When                                      |
+|---------------------------------------|-----------------|-------------------------------------------|
+| `Placement(side, start, end, time)`   | changed device  | after a change, repeated until answered   |
+| `PlacementAck(time, result)`          | receiver        | as response to `Placement`                |
+
+`side` and the range are from the view of the receiver: the side is the opposite one, and if a
+client occupies `[a, b]` of a side, the device occupies `[-a / (b - a), (1 - a) / (b - a)]` of
+the side of that client. This doesn't depend on the size of the displays.
+
+- The latest change is used. Its time is saved as `placed_at` and is always later than all times
+  known to the device, so the clocks only matter if both were changed without a connection.
+  Clients that were never moved have no time and are not sent.
+- `Placement` is only accepted on incoming connections, as these check the fingerprint of the
+  sender. The sender has to be a client of the receiver, which is found by its IP address.
+- If another active client is at that place, the receiver keeps its arrangement and tells the
+  sender with the result `Kept`. No client is deactivated.
+- While the receiver controls the sender, the change is applied after leaving it, as recreating
+  the capture would release the cursor.
+- A change opens a connection. If that fails, it is sent once there is a connection, at the latest
+  when the client connects to this device.
+- Versions without these messages skip them. `Placement` is sent at most five times per connection.
+
 ## Device State - Active and Inactive
 To solve this problem, each device can be in exactly two states:
 

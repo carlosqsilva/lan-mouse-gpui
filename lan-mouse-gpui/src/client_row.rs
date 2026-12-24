@@ -9,7 +9,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use lan_mouse_ipc::{
-    ClientConfig, ClientHandle, ClientState, DEFAULT_PORT, EdgeRange, FrontendRequest, Position,
+    ClientConfig, ClientHandle, ClientState, DEFAULT_PORT, EdgeRange, FrontendRequest,
+    PlacementReply, Position,
 };
 
 use crate::daemon::Daemon;
@@ -148,7 +149,12 @@ impl ClientRow {
         self.request(request, cx);
     }
 
-    fn render_settings(&self, config: &ClientConfig, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_settings(
+        &self,
+        config: &ClientConfig,
+        state: &ClientState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let handle = self.handle;
         let label = |text: &'static str| div().w_20().flex_none().text_sm().child(text);
         let field = || div().flex().items_center().gap_2();
@@ -186,6 +192,20 @@ impl ClientRow {
                         .on_click(cx.listener(move |this, _, _, cx| this.use_whole_side(pos, cx))),
                 )
             }))
+            .children(
+                (state.placement_reply == Some(PlacementReply::Kept)).then(|| {
+                    field().child(label("")).child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(cx.theme().warning)
+                            .child(
+                                "The other computer keeps its own arrangement: \
+                             the place is taken there.",
+                            ),
+                    )
+                }),
+            )
             .child(
                 div().flex().justify_end().child(
                     Button::new(("delete", handle))
@@ -266,7 +286,10 @@ impl Render for ClientRow {
                             })),
                     ),
             )
-            .children(self.expanded.then(|| self.render_settings(&config, cx)))
+            .children(
+                self.expanded
+                    .then(|| self.render_settings(&config, &state, cx)),
+            )
     }
 }
 

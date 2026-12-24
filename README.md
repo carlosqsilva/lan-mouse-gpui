@@ -207,6 +207,9 @@ Drag the device to where it is, next to the screens of your computer. Several de
 along an entire side instead, choose its `Position` or click `Use whole side` in its settings. The size of a device is
 known once it was connected.
 
+Arranging them on one computer is enough: if the other one has this computer in its list too and allows it to connect,
+it is updated to match.
+
 The cursor enters the other device at the same relative height (or width) where it left this one, if both run
 a version supporting this.
 
@@ -330,6 +333,10 @@ Where `left` can be either `left`, `right`, `top` or `bottom`.
 Multiple clients can be active on the same side if their `range`s don't overlap. The whole edge of the client is
 mapped to its range. A range can extend past 0 and 1, e.g. `[-0.2, 1.1]`, for a client that is larger than the side
 next to it. The range can also be changed with `lan-mouse cli set-range <id> <start> <end>`.
+
+If two devices have each other as a client, moving one of them also updates the other one, see
+[Keeping the arrangement in sync](DOC.md#keeping-the-arrangement-in-sync). `placed_at` is saved to know which change is
+the latest. Changes to the config file itself are not sent to other devices.
 
 Lan Mouse also saves the screen sizes of each client as `displays`, to show it while it is not connected.
 These are updated automatically.
