@@ -14,7 +14,7 @@ use crate::{
     daemon::Daemon,
     style::{PlatformStyle, style},
 };
-use layout::{Block, Placement, Rect, View, block, drop_target, natural_size};
+use layout::{Block, Placement, Rect, View, block, block_at, drop_target, natural_size};
 
 const HEIGHT: f32 = 220.;
 const MARGIN: f64 = 10.;
@@ -117,12 +117,17 @@ impl Arrangement {
             .clients
             .iter()
             .filter_map(|(&handle, (config, state))| {
-                let placement = match self.dropped {
-                    Some((dropped, placement)) if dropped == handle => placement,
-                    _ => Placement {
+                let dropped = self.dropped.filter(|(dropped, _)| *dropped == handle);
+                let placement = dropped.map_or(
+                    Placement {
                         pos: config.pos,
                         range: config.range,
                     },
+                    |(_, placement)| placement,
+                );
+                let block = match config.bounds.filter(|_| dropped.is_none()) {
+                    Some(bounds) => block_at(&daemon.displays, &state.displays, bounds),
+                    None => block(&daemon.displays, &state.displays, placement),
                 };
                 Some(Device {
                     handle,
@@ -135,7 +140,7 @@ impl Arrangement {
                     problem: has_problem(config, state),
                     displays: state.displays.clone(),
                     placement,
-                    block: block(&daemon.displays, &state.displays, placement)?,
+                    block: block?,
                 })
             })
             .collect();

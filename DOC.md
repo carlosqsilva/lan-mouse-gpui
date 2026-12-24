@@ -127,7 +127,8 @@ All places are from the view of the receiver. A place consists of
 
 Both differ if two devices don't touch each other, e.g. those at the left and the right of a
 third one. The cursor still has to cross somewhere, so they get the closest free place on each
-other. The bounds are saved, as this place can't be used to calculate the view of others.
+other. The bounds are saved, as this place can't be used to calculate the view of others. The
+window shows devices at their bounds, so that they don't cover each other.
 
 - The latest change is used. Its time is saved as `placed_at` for the moved client and as
   `arranged_at` for all of them. It is always later than all times known to the device, so the

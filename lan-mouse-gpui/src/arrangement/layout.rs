@@ -3,7 +3,9 @@
 //!
 //! Coordinates are logical pixels, relative to the primary display.
 
-use lan_mouse_ipc::{DisplayGeometry, EdgeRange, PRECISION, Position, round_fraction, side_span};
+use lan_mouse_ipc::{
+    Bounds, DisplayGeometry, EdgeRange, PRECISION, Position, round_fraction, side_span,
+};
 
 /// shown for devices that never reported their displays
 const UNKNOWN: DisplayGeometry = DisplayGeometry {
@@ -94,6 +96,25 @@ pub struct Block {
     pub displays: Vec<Rect>,
 }
 
+impl Block {
+    /// `device` must not be empty
+    fn new(device: &[DisplayGeometry], area: Rect) -> Self {
+        let device_bounds = bounds(device);
+        let scale_x = area.width / device_bounds.width;
+        let scale_y = area.height / device_bounds.height;
+        let displays = device.iter().map(Rect::from).map(|d| Rect {
+            x: (d.x - device_bounds.x) * scale_x,
+            y: (d.y - device_bounds.y) * scale_y,
+            width: d.width * scale_x,
+            height: d.height * scale_y,
+        });
+        Self {
+            bounds: area,
+            displays: displays.collect(),
+        }
+    }
+}
+
 /// where a device is, see [`lan_mouse_ipc::ClientConfig`]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
@@ -165,21 +186,33 @@ pub fn block(
         true => (x, y - (start - device_bounds.y) * scale_y),
         false => (x - (start - device_bounds.x) * scale_x, y),
     };
-    let displays = device.iter().map(Rect::from).map(|d| Rect {
-        x: (d.x - device_bounds.x) * scale_x,
-        y: (d.y - device_bounds.y) * scale_y,
-        width: d.width * scale_x,
-        height: d.height * scale_y,
-    });
-    Some(Block {
-        bounds: Rect {
-            x,
-            y,
-            width,
-            height,
-        },
-        displays: displays.collect(),
-    })
+    let area = Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    Some(Block::new(&device, area))
+}
+
+/// A device where it really is. If it doesn't touch this computer, that isn't
+/// where the cursor crosses, but it would be shown on top of others there.
+///
+/// `None` if the displays of this computer are not known.
+pub fn block_at(
+    local: &[DisplayGeometry],
+    device: &[DisplayGeometry],
+    place: Bounds,
+) -> Option<Block> {
+    let local = Rect::enclosing(local.iter().map(Rect::from))?;
+    let [x, y, width, height] = place.into();
+    let area = Rect {
+        x: local.x + x * local.width,
+        y: local.y + y * local.height,
+        width: width * local.width,
+        height: height * local.height,
+    };
+    Some(Block::new(&or_unknown(device), area))
 }
 
 /// Where a device goes if it is dropped with its top left corner at `origin`.
@@ -432,6 +465,31 @@ mod tests {
         ] {
             assert!((a - b).abs() < 0.01, "{a} {b}");
         }
+    }
+
+    /// a laptop below another computer, with a third one at the right of that one
+    #[test]
+    fn separated_devices_are_not_shown_on_top_of_others() {
+        let above = [0., -1.289166, 1.481481, 1.289166].try_into().unwrap();
+        let above = block_at(LOCAL, LARGE, above).unwrap().bounds;
+        let right = [1.481481, -1.447, 1.481481, 1.547].try_into().unwrap();
+        let right = block_at(LOCAL, LARGE, right).unwrap().bounds;
+        assert!(above.right() <= right.x);
+        // the cursor crosses next to this computer, but the other one is there
+        let crossing = bounds_at(LARGE, placement(Position::Right, -1.447, 0.1));
+        assert!(crossing.x < above.right());
+        assert_eq!(
+            block_at(&[], LARGE, [0., 0., 1., 1.].try_into().unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn touching_devices_are_shown_at_the_same_place() {
+        let expected = block(LOCAL, SMALL, placement(Position::Left, 0., 0.4)).unwrap();
+        let block = block_at(LOCAL, SMALL, [-0.2, 0., 0.2, 0.4].try_into().unwrap()).unwrap();
+        assert_close(block.bounds, expected.bounds);
+        assert_close(block.displays[0], expected.displays[0]);
     }
 
     fn bounds_at(device: &[DisplayGeometry], placement: Placement) -> Rect {
