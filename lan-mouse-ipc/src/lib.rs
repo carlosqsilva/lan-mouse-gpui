@@ -228,6 +228,10 @@ pub struct ClientState {
     /// last known geometry of its displays, empty until it was connected once
     /// or if the peer is on an older build
     pub displays: Vec<DisplayGeometry>,
+    /// Fingerprint it had when it was last connected. The name of the client is
+    /// the one of this fingerprint, if it is authorized.
+    #[serde(default)]
+    pub fingerprint: Option<String>,
     /// reply to the current placement, `None` if it still has to be sent
     #[serde(default)]
     pub placement_reply: Option<PlacementReply>,

@@ -205,7 +205,8 @@ of the device.
 
 Drag the device to where it is, next to the screens of your computer. Several devices can share a side. To place one
 along an entire side instead, choose its `Position` or click `Use whole side` in its settings. The size of a device is
-known once it was connected.
+known once it was connected. The same goes for the name in
+parentheses, which is the one you gave the device when allowing it to control this computer.
 
 Arranging them on one computer is enough: if the other one has this computer in its list too and allows it to connect,
 it is updated to match.
@@ -338,7 +339,8 @@ If two devices have each other as a client, moving one of them also updates the 
 [Keeping the arrangement in sync](DOC.md#keeping-the-arrangement-in-sync). `placed_at` is saved to know which change is
 the latest. Changes to the config file itself are not sent to other devices.
 
-Lan Mouse also saves the screen sizes of each client as `displays`, to show it while it is not connected.
+Lan Mouse also saves the screen sizes of each client as `displays` and its `fingerprint`, to show it and the name given
+to that fingerprint while it is not connected.
 These are updated automatically.
 
 ## Roadmap

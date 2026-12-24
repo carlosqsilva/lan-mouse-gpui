@@ -77,6 +77,8 @@ struct TomlClient {
     activate_on_startup: Option<bool>,
     enter_hook: Option<String>,
     leave_hook: Option<String>,
+    /// Remembered to show the name of the client.
+    fingerprint: Option<String>,
     /// Remembered to show the client while it is not connected.
     /// Last, as it is written as a table.
     displays: Option<Vec<DisplayGeometry>>,
@@ -235,6 +237,8 @@ pub struct ConfigClient {
     pub active: bool,
     pub enter_hook: Option<String>,
     pub leave_hook: Option<String>,
+    /// last known fingerprint
+    pub fingerprint: Option<String>,
     /// last known displays, empty if unknown
     pub displays: Vec<DisplayGeometry>,
 }
@@ -250,6 +254,7 @@ impl From<TomlClient> for ConfigClient {
         let pos = toml.position.unwrap_or_default();
         let range = toml.range.unwrap_or_default();
         let placed_at = toml.placed_at.unwrap_or_default();
+        let fingerprint = toml.fingerprint;
         let displays = toml.displays.unwrap_or_default();
         Self {
             ips,
@@ -261,6 +266,7 @@ impl From<TomlClient> for ConfigClient {
             active,
             enter_hook,
             leave_hook,
+            fingerprint,
             displays,
         }
     }
@@ -282,6 +288,7 @@ impl From<ConfigClient> for TomlClient {
         let range = (!client.range.is_full()).then_some(client.range);
         let activate_on_startup = if client.active { Some(true) } else { None };
         let placed_at = (client.placed_at != 0).then_some(client.placed_at);
+        let fingerprint = client.fingerprint;
         let displays = (!client.displays.is_empty()).then_some(client.displays);
         let enter_hook = client.enter_hook;
         let leave_hook = client.leave_hook;
@@ -296,6 +303,7 @@ impl From<ConfigClient> for TomlClient {
             activate_on_startup,
             enter_hook,
             leave_hook,
+            fingerprint,
             displays,
         }
     }
@@ -485,14 +493,20 @@ impl Config {
             Some(clients.into_iter().map(|c| c.into()).collect::<Vec<_>>());
     }
 
-    /// whether the given displays of each client are the ones in the config
-    pub fn has_displays<'a>(&self, displays: impl Iterator<Item = &'a [DisplayGeometry]>) -> bool {
+    /// whether the given fingerprint and displays of each client are the ones in the config
+    pub fn has_peers<'a>(
+        &'a self,
+        peers: impl Iterator<Item = (Option<&'a str>, &'a [DisplayGeometry])>,
+    ) -> bool {
         let clients = self.config_toml.as_ref().and_then(|c| c.clients.as_ref());
         clients
             .into_iter()
             .flatten()
-            .map(|c| c.displays.as_deref().unwrap_or_default())
-            .eq(displays)
+            .map(|c| {
+                let displays = c.displays.as_deref().unwrap_or_default();
+                (c.fingerprint.as_deref(), displays)
+            })
+            .eq(peers)
     }
 
     /// set authorized keys
@@ -616,6 +630,7 @@ mod tests {
         };
         let mut known =
             client("range = [-0.25, 1.5]\nplaced_at = 1700000000000\nenter_hook = \"true\"");
+        known.fingerprint = Some("aa:bb".into());
         known.displays = vec![display(0), display(1728)];
         let config = ConfigToml {
             clients: Some(vec![known.into()]),

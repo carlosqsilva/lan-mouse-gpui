@@ -12,6 +12,8 @@ use layout::{Block, Placement, Rect, View, block, drop_target, natural_size};
 
 const HEIGHT: f32 = 220.;
 const MARGIN: f64 = 10.;
+/// height of a line of text in a block
+const LINE_HEIGHT: f64 = 16.;
 /// how close to another end a dragged device is aligned with it, on screen
 const SNAP: f64 = 8.;
 
@@ -44,6 +46,8 @@ pub struct Arrangement {
 
 struct Device {
     handle: ClientHandle,
+    /// second line, see [`Daemon::given_name`]
+    given_name: Option<String>,
     name: String,
     active: bool,
     displays: Vec<DisplayGeometry>,
@@ -103,6 +107,10 @@ impl Arrangement {
                 };
                 Some(Device {
                     handle,
+                    given_name: daemon
+                        .given_name(state)
+                        .filter(|name| Some(*name) != config.hostname.as_deref())
+                        .map(|name| format!("({name})")),
                     name: device_name(config),
                     active: state.active,
                     displays: state.displays.clone(),
@@ -230,10 +238,14 @@ impl Arrangement {
             .unwrap_or(0);
         let this = cx.weak_entity();
         let state = if device.active { "" } else { ", off" };
+        let label = match &device.given_name {
+            Some(given_name) => format!("{} {given_name}", device.name),
+            None => device.name.clone(),
+        };
         place(div(), view.to_view(device.block.bounds))
             .id(("device", handle))
             .role(Role::Button)
-            .aria_label(format!("{}, {}{state}", device.name, device.placement.pos))
+            .aria_label(format!("{label}, {}{state}", device.placement.pos))
             .cursor_grab()
             .children(displays.iter().enumerate().map(|(i, display)| {
                 let display = Rect {
@@ -242,12 +254,17 @@ impl Arrangement {
                     width: display.width * view.scale,
                     height: display.height * view.scale,
                 };
+                let given_name = device
+                    .given_name
+                    .clone()
+                    .filter(|_| display.height >= 2. * LINE_HEIGHT);
                 place(div(), display)
                     .bg(color)
                     .border_1()
                     .border_color(border)
                     .rounded_sm()
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
                     .overflow_hidden()
@@ -255,7 +272,17 @@ impl Arrangement {
                     .text_xs()
                     .text_color(text)
                     .when(i == named, |display| {
-                        display.child(div().truncate().child(device.name.clone()))
+                        let line = |text| {
+                            div()
+                                .max_w_full()
+                                .flex_none()
+                                .line_height(px(LINE_HEIGHT as f32))
+                                .truncate()
+                                .child(text)
+                        };
+                        display
+                            .child(line(device.name.clone()))
+                            .children(given_name.map(line))
                     })
             }))
             .when(dragged, |block| block.opacity(0.8))

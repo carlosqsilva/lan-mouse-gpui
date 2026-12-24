@@ -1,5 +1,6 @@
 use crate::client::{ClientManager, Placement};
 use crate::config::local_commit;
+use crate::listen::peer_fingerprint;
 use lan_mouse_ipc::{ClientHandle, DEFAULT_PORT, DisplayGeometry, PlacementReply, Position};
 use lan_mouse_proto::{MAX_EVENT_SIZE, PlacementResult, ProtoEvent};
 use local_channel::mpsc::{Receiver, Sender, channel};
@@ -261,6 +262,9 @@ async fn connect_to_handle(
         retries.borrow_mut().remove(&handle);
         client_manager.set_connect_error(handle, None);
         client_manager.set_active_addr(handle, Some(addr));
+        if let Some(fingerprint) = peer_fingerprint(&conn).await {
+            client_manager.set_fingerprint(handle, fingerprint);
+        }
         conns.lock().await.insert(addr, conn.clone());
         connecting.lock().await.remove(&handle);
 

@@ -68,6 +68,7 @@ impl ClientManager {
             active: config_client.active,
             ips: HashSet::from_iter(config.fix_ips.iter().cloned()),
             displays: config_client.displays,
+            fingerprint: config_client.fingerprint,
             ..Default::default()
         };
         let handle = self.add_client();
@@ -250,6 +251,8 @@ impl ClientManager {
             c.hostname = hostname;
             s.active_addr = None;
             s.connect_error = None;
+            // may be another device
+            s.fingerprint = None;
             s.dns_ips.clear();
             drop(clients);
             self.update_ips(handle);
@@ -459,6 +462,10 @@ impl ClientManager {
 
     pub(crate) fn set_displays(&self, handle: ClientHandle, displays: Vec<DisplayGeometry>) {
         self.update_connection(handle, |s| s.displays = displays);
+    }
+
+    pub(crate) fn set_fingerprint(&self, handle: ClientHandle, fingerprint: String) {
+        self.update_connection(handle, |s| s.fingerprint = Some(fingerprint));
     }
 
     pub(crate) fn set_connect_error(&self, handle: ClientHandle, error: Option<String>) {

@@ -235,7 +235,7 @@ impl Service {
                             self.broadcast_client(handle);
                         }
                     }
-                    self.save_displays();
+                    self.save_peers();
                 }
                 _ = self.config.changed() => self.handle_config_change(),
                 r = signal::ctrl_c() => break r.expect("failed to wait for CTRL+C"),
@@ -349,6 +349,7 @@ impl Service {
                 enter_hook: c.cmd,
                 leave_hook: c.leave_cmd,
                 displays: s.displays,
+                fingerprint: s.fingerprint,
             })
             .collect();
         self.config.set_clients(clients);
@@ -842,11 +843,13 @@ impl Service {
         self.broadcast_client(handle);
     }
 
-    /// Remembers the displays of clients, which they only report when connected.
-    fn save_displays(&mut self) {
+    /// Remembers what is only known about clients while they are connected.
+    fn save_peers(&mut self) {
         let clients = self.client_manager.clients();
-        let displays = clients.iter().map(|(_, s)| s.displays.as_slice());
-        if !self.config.has_displays(displays) {
+        let peers = clients
+            .iter()
+            .map(|(_, s)| (s.fingerprint.as_deref(), s.displays.as_slice()));
+        if !self.config.has_peers(peers) {
             self.save_config();
         }
     }
