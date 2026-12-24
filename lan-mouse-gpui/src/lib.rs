@@ -36,6 +36,11 @@ use main_view::MainView;
 /// Must match the desktop file name for KDE to find the icon on Wayland.
 const APP_ID: &str = "carlosqsilva.LanMouse";
 
+/// Short hash of the commit this build was made from.
+struct Commit(SharedString);
+
+impl Global for Commit {}
+
 #[derive(Default)]
 enum MainWindow {
     #[default]
@@ -245,7 +250,9 @@ fn watch_accessibility(cx: &mut App) {
 /// Starts the service, and stops it when quitting. Does not return on macOS.
 ///
 /// If the frontend is already running, shows its window and returns instead.
-pub fn run(mut service: impl Service) -> io::Result<()> {
+///
+/// `commit` is shown at the bottom of the window.
+pub fn run(mut service: impl Service, commit: String) -> io::Result<()> {
     // macOS takes care of this itself, see `on_reopen`
     #[cfg(target_os = "linux")]
     let instance = match single_instance::acquire() {
@@ -268,6 +275,7 @@ pub fn run(mut service: impl Service) -> io::Result<()> {
     app.run(move |cx| {
         init(cx);
         style::init(cx);
+        cx.set_global(Commit(commit.into()));
         Daemon::init(service, cx);
         cx.on_app_quit(|cx| {
             Daemon::global(cx).update(cx, |daemon, _| daemon.stop_service());

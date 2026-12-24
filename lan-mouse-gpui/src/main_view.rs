@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 
-use gpui_kit::base::{Tab, Tabs};
+use gpui_kit::base::{self, Tab, Tabs};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{prelude::FluentBuilder, *};
 use lan_mouse_ipc::ClientHandle;
 
 use crate::{
-    access::{AllowedDevices, Requests},
+    Commit,
+    access::{AllowedDevices, COPIED_TIME, Requests},
     arrangement::{Arrangement, DeviceClicked},
     client_row::ClientRow,
     controls::{Button, ICON, Icon, card, heading, scroll_list},
@@ -30,6 +31,8 @@ pub struct MainView {
     allowed_devices: Entity<AllowedDevices>,
     /// whether the original text of an error is shown
     error_details: bool,
+    /// set for a moment after the commit was copied
+    commit_copied: Option<Task<()>>,
     rows_scroll: ScrollHandle,
     /// only for windows that are too small for everything but the list
     page_scroll: ScrollHandle,
@@ -72,6 +75,7 @@ impl MainView {
             requests: cx.new(|cx| Requests::new(window, cx)),
             allowed_devices,
             error_details: false,
+            commit_copied: None,
             rows_scroll: Default::default(),
             page_scroll: Default::default(),
         };
@@ -284,6 +288,42 @@ impl MainView {
         ]
     }
 
+    fn copy_commit(&mut self, cx: &mut Context<Self>) {
+        let commit = cx.global::<Commit>().0.to_string();
+        cx.write_to_clipboard(ClipboardItem::new_string(commit));
+        self.commit_copied = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_TIME).await;
+            let _ = this.update(cx, |this, cx| {
+                this.commit_copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The commit this build was made from, copied by clicking on it.
+    fn render_commit(&self, style: &PlatformStyle, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = style.colors;
+        let commit = &cx.global::<Commit>().0;
+        let (text, label) = match self.commit_copied.is_some() {
+            true => ("Copied".into(), "Copied".into()),
+            false => (format!("v {commit}"), format!("Copy commit hash {commit}")),
+        };
+        base::Button::new("copy-commit")
+            .accessibility_label(label)
+            .flex_none()
+            .px(px(4.))
+            .rounded(px(3.))
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .text_color(colors.text_secondary)
+            .hover(|this| this.bg(colors.text.opacity(0.07)))
+            .active(|this| this.bg(colors.text.opacity(0.14)))
+            .focus_visible(|this| this.shadow(style.focus_ring()))
+            .child(text)
+            .on_click(cx.listener(|this, _, _, cx| this.copy_commit(cx)))
+    }
+
     pub fn toggle_error_details(&mut self, cx: &mut Context<Self>) {
         self.error_details = !self.error_details;
         cx.notify();
@@ -325,7 +365,7 @@ impl Render for MainView {
             .track_scroll(&self.page_scroll)
             .pt(metrics.content_top)
             .px(metrics.content_padding)
-            .pb(metrics.content_padding)
+            .pb(px(4.))
             .children(messages)
             .children(content);
         div()
@@ -345,6 +385,16 @@ impl Render for MainView {
                     .min_h_0()
                     .child(page)
                     .vertical_scrollbar(&self.page_scroll),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    // aligns the text, not the padding of the button
+                    .px(metrics.content_padding - px(4.))
+                    .pb(px(4.))
+                    .child(self.render_commit(&style, cx)),
             )
     }
 }

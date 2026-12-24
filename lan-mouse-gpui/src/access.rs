@@ -16,8 +16,8 @@ use crate::{
     style::{PlatformStyle, style},
 };
 
-/// how long the button shows that the fingerprint was copied
-const COPIED_TIME: Duration = Duration::from_secs(2);
+/// how long a button shows that its text was copied
+pub const COPIED_TIME: Duration = Duration::from_secs(2);
 
 /// Asks whether an unknown device may control this computer.
 ///

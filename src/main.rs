@@ -1,6 +1,8 @@
 use env_logger::Env;
 use input_capture::InputCaptureError;
 use input_emulation::InputEmulationError;
+#[cfg(feature = "gpui")]
+use lan_mouse::config::local_commit;
 use lan_mouse::{
     capture_test,
     config::{self, Command, Config, ConfigError},
@@ -70,7 +72,8 @@ fn run() -> Result<(), LanMouseError> {
             //  run a frontend
             #[cfg(feature = "gpui")]
             {
-                lan_mouse_gpui::run(OwnedService::default())?;
+                let commit = String::from_utf8_lossy(&local_commit()).into_owned();
+                lan_mouse_gpui::run(OwnedService::default(), commit)?;
             }
             #[cfg(not(feature = "gpui"))]
             {
