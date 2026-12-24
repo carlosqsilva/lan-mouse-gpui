@@ -11,7 +11,11 @@ use crate::{
 };
 
 /// Shown above the content of both tabs.
-pub fn messages(details: bool, daemon: &Entity<Daemon>, cx: &mut Context<MainView>) -> Vec<Message> {
+pub fn messages(
+    details: bool,
+    daemon: &Entity<Daemon>,
+    cx: &mut Context<MainView>,
+) -> Vec<Message> {
     let Daemon {
         accessibility,
         capture,
@@ -238,7 +242,12 @@ fn full_window(
         .child(div().mt(px(8.)).line_height(px(20.)).child(text))
         .children(steps)
         .child(div().mt(px(18.)).child(button))
-        .child(small_text(style).mt(px(16.)).line_height(px(18.)).child(note))
+        .child(
+            small_text(style)
+                .mt(px(16.))
+                .line_height(px(18.))
+                .child(note),
+        )
         // centered in the window, not only below the title area
         .pb(style.metrics.title_area_height)
         .into_any_element()

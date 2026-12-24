@@ -287,7 +287,13 @@ impl RenderOnce for Switch {
             .absolute()
             // relative to the inside of the border
             .top((metrics.switch.height - metrics.switch_thumb.height) / 2. - px(1.))
-            .left(if self.checked { end } else { metrics.switch_inset } - px(1.))
+            .left(
+                if self.checked {
+                    end
+                } else {
+                    metrics.switch_inset
+                } - px(1.),
+            )
             .w(metrics.switch_thumb.width)
             .h(metrics.switch_thumb.height)
             .rounded(metrics.switch_thumb.height / 2.)
@@ -497,7 +503,12 @@ pub enum Marker {
 }
 
 /// A status in one line. The marker is what shows its kind, not the text.
-pub fn status_line(id: impl Into<ElementId>, marker: Marker, text: String, cx: &App) -> Stateful<Div> {
+pub fn status_line(
+    id: impl Into<ElementId>,
+    marker: Marker,
+    text: String,
+    cx: &App,
+) -> Stateful<Div> {
     let style = style(cx);
     let colors = style.colors;
     let dot = || div().size(px(8.)).rounded_full();

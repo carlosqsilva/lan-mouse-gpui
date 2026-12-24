@@ -10,8 +10,8 @@ use lan_mouse_ipc::{
 
 use crate::{
     controls::{
-        Button, ICON, Icon, Marker, Radio, Switch, TextField, field_error,
-        status_line, warning_icon,
+        Button, ICON, Icon, Marker, Radio, Switch, TextField, field_error, status_line,
+        warning_icon,
     },
     daemon::Daemon,
     style::{PlatformStyle, style},
@@ -183,19 +183,17 @@ impl ClientRow {
 
         let unknown_name = *status == ClientStatus::NoAddress;
         let hostname = TextField::new(&self.hostname, "Hostname").error(unknown_name);
-        let hostname = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .gap(px(6.))
-            .child(hostname)
-            .children(unknown_name.then(|| {
-                field_error(
-                    "Check the spelling, or enter the IP address instead.",
-                    cx,
-                )
-            }));
+        let hostname =
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(6.))
+                .child(hostname)
+                .children(unknown_name.then(|| {
+                    field_error("Check the spelling, or enter the IP address instead.", cx)
+                }));
         let position = RadioGroup::new(("position", handle))
             .flex()
             .items_center()
@@ -270,7 +268,9 @@ impl ClientRow {
         let mut settings = None;
         let advice = match status {
             ClientStatus::EmulationDisabled => {
-                format!("Input emulation is off there. Open Lan Mouse on {name} and choose Try Again.")
+                format!(
+                    "Input emulation is off there. Open Lan Mouse on {name} and choose Try Again."
+                )
             }
             // the device answered, so it is neither off nor blocked
             ClientStatus::Failed(error) if error.contains("refused") => {
@@ -278,12 +278,8 @@ impl ClientRow {
             }
             ClientStatus::Failed(_) => {
                 let blocked = match style.is_macos() {
-                    true => {
-                        "If other apps can reach it, turn on Lan Mouse under Local Network."
-                    }
-                    false => {
-                        "If other apps can reach it, check the firewall on both computers."
-                    }
+                    true => "If other apps can reach it, turn on Lan Mouse under Local Network.",
+                    false => "If other apps can reach it, check the firewall on both computers.",
                 };
                 #[cfg(target_os = "macos")]
                 if style.is_macos() {

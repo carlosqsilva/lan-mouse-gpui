@@ -313,13 +313,11 @@ impl AllowedDevices {
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(
-                        Button::new("cancel-allow", "Cancel").on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.set_adding(false, window, cx);
-                            },
-                        )),
-                    )
+                    .child(Button::new("cancel-allow", "Cancel").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.set_adding(false, window, cx);
+                        },
+                    )))
                     .child(
                         Button::new("confirm-allow", "Allow Device")
                             .primary()
@@ -414,11 +412,9 @@ impl AllowedDevices {
                         .child("Other devices have to use the same one to connect."),
                 ),
             )
-            .child(
-                div().w(px(84.)).child(
-                    TextField::new(&self.port, "Port of this computer").error(port_error.is_some()),
-                ),
-            );
+            .child(div().w(px(84.)).child(
+                TextField::new(&self.port, "Port of this computer").error(port_error.is_some()),
+            ));
         let line = fingerprint.is_some().then(|| divider(style));
         card(style)
             .children(fingerprint)
@@ -428,11 +424,7 @@ impl AllowedDevices {
     }
 
     /// The parts of the page, of which only the list shrinks.
-    pub fn render_parts(
-        &self,
-        style: &PlatformStyle,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    pub fn render_parts(&self, style: &PlatformStyle, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let authorized = &self.daemon.read(cx).authorized;
         let mut devices: Vec<_> = authorized.clone().into_iter().collect();
         devices.sort_by(|(fp1, name1), (fp2, name2)| (name1, fp1).cmp(&(name2, fp2)));
@@ -453,9 +445,7 @@ impl AllowedDevices {
                     .px(px(12.))
                     .py(px(11.))
                     .text_color(style.colors.text_secondary)
-                    .child(
-                        "No devices yet. When a new one tries to connect, you are asked here.",
-                    ),
+                    .child("No devices yet. When a new one tries to connect, you are asked here."),
             ),
             _ => {
                 let rows: Vec<_> = devices

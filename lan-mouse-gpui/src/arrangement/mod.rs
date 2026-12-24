@@ -444,9 +444,7 @@ impl Render for Arrangement {
                 colors.control_outline_off,
                 &style,
             )
-            .when(i == 0, |display| {
-                display.child(tile_label("This computer"))
-            })
+            .when(i == 0, |display| display.child(tile_label("This computer")))
         }))
         .children(devices)
         .children(target)

@@ -252,11 +252,7 @@ impl MainView {
                     .rounded_full()
                     .bg(colors.segmented_bg),
             ),
-            None => area.child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Lan Mouse"),
-            ),
+            None => area.child(div().font_weight(FontWeight::SEMIBOLD).child("Lan Mouse")),
         })
     }
 

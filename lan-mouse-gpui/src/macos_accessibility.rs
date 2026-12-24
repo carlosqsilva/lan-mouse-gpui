@@ -10,7 +10,8 @@ use std::ptr;
 const SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
-const LOCAL_NETWORK_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
+const LOCAL_NETWORK_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
 
 type CFTypeRef = *const c_void;
 
