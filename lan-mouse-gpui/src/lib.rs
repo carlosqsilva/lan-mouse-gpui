@@ -3,6 +3,7 @@
 //! Talks to the daemon, which runs in its own process.
 
 mod access;
+mod arrangement;
 mod client_row;
 mod daemon;
 #[cfg(target_os = "macos")]
@@ -65,7 +66,7 @@ fn show_main_window(cx: &mut App) {
 
     cx.set_global(MainWindow::Opening);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(480.), px(560.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(560.), px(720.)), cx)),
         titlebar: Some(TitlebarOptions {
             title: Some("Lan Mouse".into()),
             ..Default::default()

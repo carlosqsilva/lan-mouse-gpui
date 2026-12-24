@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use input_event::geometry;
 pub use input_event::geometry::{Display as DisplayGeometry, EdgeRange, InvalidEdgeRange};
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +81,18 @@ impl Position {
             Position::Bottom => Position::Top,
         }
     }
+}
+
+/// Coordinates where a side of the given displays starts and ends, i.e. what an
+/// [`EdgeRange`] refers to. `None` if there are no displays.
+pub fn side_span(displays: &[DisplayGeometry], pos: Position) -> Option<(f64, f64)> {
+    let pos = match pos {
+        Position::Left => geometry::Position::Left,
+        Position::Right => geometry::Position::Right,
+        Position::Top => geometry::Position::Top,
+        Position::Bottom => geometry::Position::Bottom,
+    };
+    geometry::side_span(displays, pos)
 }
 
 #[derive(Debug, Error)]

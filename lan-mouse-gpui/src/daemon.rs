@@ -11,8 +11,8 @@ use std::{
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::*;
 use lan_mouse_ipc::{
-    ClientConfig, ClientHandle, ClientState, FrontendEvent, FrontendRequest, FrontendRequestWriter,
-    IpcError, Status, WindowIdentifier,
+    ClientConfig, ClientHandle, ClientState, DisplayGeometry, FrontendEvent, FrontendRequest,
+    FrontendRequestWriter, IpcError, Status, WindowIdentifier,
 };
 
 use crate::Service;
@@ -48,6 +48,8 @@ pub struct Daemon {
     /// the macOS permission to capture and emulate input
     pub accessibility: bool,
     pub clients: BTreeMap<ClientHandle, (ClientConfig, ClientState)>,
+    /// displays of this computer, empty until reported by the daemon
+    pub displays: Vec<DisplayGeometry>,
     /// `None` until reported by the daemon
     pub capture: Option<Status>,
     /// `None` until reported by the daemon
@@ -277,6 +279,7 @@ impl Daemon {
                     .map(|(handle, config, state)| (handle, (config, state)))
                     .collect();
             }
+            FrontendEvent::Displays(displays) => self.displays = displays,
             FrontendEvent::CaptureStatus(status) => self.capture = Some(status),
             FrontendEvent::EmulationStatus(status) => self.emulation = Some(status),
             FrontendEvent::Error(error) => self.error = Some(error),
@@ -298,7 +301,6 @@ impl Daemon {
             FrontendEvent::DeviceConnected { .. }
             | FrontendEvent::DeviceEntered { .. }
             | FrontendEvent::IncomingDisconnected(_)
-            | FrontendEvent::Displays(_)
             | FrontendEvent::ConnectionAttempt { .. } => {}
         }
     }
