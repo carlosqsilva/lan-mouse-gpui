@@ -61,13 +61,17 @@ impl MainView {
             true => Page::Devices,
             false => Page::ThisComputer,
         };
+        let allowed_devices = cx.new(|cx| AllowedDevices::new(window, cx));
+        // renders a part of this view
+        cx.observe(&allowed_devices, |_, _, cx| cx.notify())
+            .detach();
         let mut this = Self {
             daemon,
             page,
             arrangement,
             rows: Default::default(),
             requests: cx.new(|cx| Requests::new(window, cx)),
-            allowed_devices: cx.new(|cx| AllowedDevices::new(window, cx)),
+            allowed_devices,
             rows_scroll: Default::default(),
             page_scroll: Default::default(),
         };
@@ -269,11 +273,11 @@ impl MainView {
                     .text_color(style.colors.text_secondary)
                     .child("No devices yet. Add the computer you want to control."),
             ),
-            n => scroll_list(
+            _ => scroll_list(
                 "devices",
                 &self.rows_scroll,
                 rows.map(|row| row.clone().into_any_element()),
-                style.metrics.device_row_height * n.min(2) as f32,
+                style.metrics.device_row_height,
                 style,
             ),
         };
@@ -407,10 +411,14 @@ impl Render for MainView {
         let content = match (connected, self.page) {
             (false, _) => Vec::new(),
             (true, Page::Devices) => self.render_devices(&style, cx),
-            (true, Page::ThisComputer) => vec![
-                self.requests.clone().into_any_element(),
-                self.allowed_devices.clone().into_any_element(),
-            ],
+            (true, Page::ThisComputer) => {
+                let mut parts = vec![self.requests.clone().into_any_element()];
+                parts.extend(
+                    self.allowed_devices
+                        .update(cx, |devices, cx| devices.render_parts(&style, cx)),
+                );
+                parts
+            }
         };
         let page = div()
             .id(match self.page {

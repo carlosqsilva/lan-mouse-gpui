@@ -30,6 +30,15 @@ pub struct NewRequest;
 
 impl EventEmitter<NewRequest> for Daemon {}
 
+/// A port that this computer could not listen on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortError {
+    /// `None` if it was not requested by this window
+    pub port: Option<u16>,
+    /// another app is listening on it
+    pub in_use: bool,
+}
+
 enum Message {
     Connected(FrontendRequestWriter),
     Event(Box<FrontendEvent>),
@@ -57,8 +66,10 @@ pub struct Daemon {
     pub error: Option<String>,
     /// port this computer listens on
     pub port: Option<u16>,
-    /// why the port could not be changed
-    pub port_error: Option<String>,
+    /// set if the port could not be changed
+    pub port_error: Option<PortError>,
+    /// port requested by this window that the daemon has not confirmed yet
+    requested_port: Option<u16>,
     /// fingerprint of this computer
     pub fingerprint: Option<String>,
     /// names of the devices that may control this computer, by fingerprint
@@ -196,6 +207,11 @@ impl Daemon {
         }
     }
 
+    pub fn change_port(&mut self, port: u16) {
+        self.requested_port = Some(port);
+        self.request(FrontendRequest::ChangePort(port));
+    }
+
     pub fn create_client(&mut self) {
         self.pending_creates += 1;
         self.request(FrontendRequest::Create);
@@ -292,7 +308,15 @@ impl Daemon {
             FrontendEvent::Error(error) => self.error = Some(error),
             FrontendEvent::PortChanged(port, error) => {
                 self.port = Some(port);
-                self.port_error = error;
+                let requested = self.requested_port.take();
+                self.port_error = error.map(|error| {
+                    log::warn!("could not change the port: {error}");
+                    PortError {
+                        port: requested,
+                        // the error number depends on the system
+                        in_use: error.to_lowercase().contains("in use"),
+                    }
+                });
             }
             FrontendEvent::PublicKeyFingerprint(fingerprint) => {
                 self.fingerprint = Some(fingerprint);
@@ -349,7 +373,7 @@ fn run_connection(tx: mpsc::UnboundedSender<Message>) {
 #[cfg(test)]
 mod tests {
     // not a glob: `gpui_kit::test` would replace the standard `#[test]`
-    use super::{ClientHandle, Daemon, FrontendEvent, MAX_REQUESTS};
+    use super::{ClientHandle, Daemon, FrontendEvent, MAX_REQUESTS, PortError};
 
     fn created(handle: ClientHandle) -> FrontendEvent {
         FrontendEvent::Created(handle, Default::default(), Default::default())
@@ -420,9 +444,16 @@ mod tests {
     #[test]
     fn a_failed_port_change_keeps_the_port() {
         let mut daemon = Daemon::default();
-        daemon.handle_event(FrontendEvent::PortChanged(4242, Some("in use".into())));
-        assert_eq!(daemon.port, Some(4242));
-        assert_eq!(daemon.port_error.as_deref(), Some("in use"));
+        for (port, error, in_use) in [
+            (4300, "Address already in use (os error 48)", true),
+            (80, "Permission denied (os error 13)", false),
+        ] {
+            daemon.change_port(port);
+            daemon.handle_event(FrontendEvent::PortChanged(4242, Some(error.into())));
+            assert_eq!(daemon.port, Some(4242));
+            let port = Some(port);
+            assert_eq!(daemon.port_error, Some(PortError { port, in_use }));
+        }
         daemon.handle_event(FrontendEvent::PortChanged(5000, None));
         assert_eq!((daemon.port, daemon.port_error), (Some(5000), None));
     }

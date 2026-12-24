@@ -217,6 +217,10 @@ impl RenderOnce for IconButton {
         let PlatformStyle {
             colors, metrics, ..
         } = style;
+        let color = match style.is_macos() {
+            true => colors.text_secondary,
+            false => colors.text,
+        };
         let tooltip = self.label.clone();
         base::Button::new(self.id)
             .accessibility_label(self.label)
@@ -230,7 +234,7 @@ impl RenderOnce for IconButton {
             // a ring around it would also be visible behind the icon
             .focus_visible(|this| this.border_2().border_color(colors.accent))
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            .child(self.icon.view(ICON, colors.text))
+            .child(self.icon.view(ICON, color))
             .on_click(self.on_click)
     }
 }
