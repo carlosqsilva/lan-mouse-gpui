@@ -203,6 +203,10 @@ Without a system tray, closing the window quits.
 To connect a device you want to control, simply click the `Add` button and enter the hostname
 of the device.
 
+Drag the device to where it is, next to the screens of your computer. Several devices can share a side. To place one
+along an entire side instead, choose its `Position` or click `Use whole side` in its settings. The size of a device is
+known once it was connected.
+
 The cursor enters the other device at the same relative height (or width) where it left this one, if both run
 a version supporting this.
 
@@ -300,6 +304,7 @@ port = 4242
 position = "right"
 # optional part of that side occupied by the client, from 0 (top / left end)
 # to 1 (bottom / right end), defaults to the entire side
+# (set by dragging the client in the window)
 range = [0.0, 0.5]
 # hostname
 hostname = "iridium"
@@ -323,7 +328,11 @@ port = 4242
 Where `left` can be either `left`, `right`, `top` or `bottom`.
 
 Multiple clients can be active on the same side if their `range`s don't overlap. The whole edge of the client is
-mapped to its range. The range can also be changed with `lan-mouse cli set-range <id> <start> <end>`.
+mapped to its range. A range can extend past 0 and 1, e.g. `[-0.2, 1.1]`, for a client that is larger than the side
+next to it. The range can also be changed with `lan-mouse cli set-range <id> <start> <end>`.
+
+Lan Mouse also saves the screen sizes of each client as `displays`, to show it while it is not connected.
+These are updated automatically.
 
 ## Roadmap
 - [x] Graphical frontend (GPUI)

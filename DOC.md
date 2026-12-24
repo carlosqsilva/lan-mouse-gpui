@@ -79,8 +79,14 @@ The conversion between coordinates and fractions is in `input-event/src/geometry
 
 A client can occupy a range of a side instead of all of it. The controlling device
 converts between its side and that range, so the messages always refer to the entire side
-of the controlled device, and that one doesn't need to know the range. The portal on KDE only accepts barriers along entire
-edges, so the capture is released again if the edge is crossed where no client is.
+of the controlled device, and that one doesn't need to know the range.
+
+A range can extend past the ends of the side, if the client is larger. It then can't be entered
+in the parts that stick out, and leaving it there returns to the closest end of the side.
+The arrangement in the window (`lan-mouse-gpui/src/arrangement`) only changes the side and
+the range of a client, there is no other saved position.
+
+The portal on KDE only accepts barriers along entire edges, so the capture is released again if the edge is crossed where no client is.
 
 If two devices are configured to control each other, returning to the controlling device
 also starts a capture for it on the controlled one. In this case `EnterAt` is left out,
