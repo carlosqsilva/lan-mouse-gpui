@@ -7,10 +7,11 @@ use gpui_kit::*;
 use lan_mouse_ipc::{DEFAULT_PORT, FrontendRequest};
 
 use crate::{
+    autostart,
     client_row::{parse_port, port_text},
     controls::{
-        Button, Icon, IconButton, TextField, card, divider, field_error, heading, mono_font,
-        scroll_list, small_text,
+        Button, Icon, IconButton, Switch, TextField, card, divider, field_error, heading,
+        mono_font, scroll_list, small_text,
     },
     daemon::{Daemon, PortError},
     style::{PlatformStyle, style},
@@ -158,6 +159,9 @@ pub struct AllowedDevices {
     port: Entity<InputState>,
     adding: bool,
     invalid: bool,
+    autostart: bool,
+    /// why `autostart` could not be changed
+    autostart_error: Option<String>,
     /// set for a short time after copying the fingerprint
     copied: Option<Task<()>>,
     scroll: ScrollHandle,
@@ -196,6 +200,8 @@ impl AllowedDevices {
             port,
             adding: false,
             invalid: false,
+            autostart: autostart::is_enabled(),
+            autostart_error: None,
             copied: None,
             scroll: Default::default(),
         };
@@ -365,6 +371,40 @@ impl AllowedDevices {
             .into_any_element()
     }
 
+    fn set_autostart(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.autostart_error = autostart::set_enabled(enabled).err().map(|e| {
+            log::error!("could not change whether to start at login: {e}");
+            format!("Could not change this: {e}")
+        });
+        self.autostart = autostart::is_enabled();
+        cx.notify();
+    }
+
+    fn render_autostart(&self, style: &PlatformStyle, cx: &mut Context<Self>) -> impl IntoElement {
+        const LABEL: &str = "Start at login";
+        let this = cx.weak_entity();
+        let switch = Switch::new("autostart", self.autostart, LABEL, move |enabled, _, cx| {
+            let _ = this.update(cx, |this, cx| this.set_autostart(enabled, cx));
+        });
+        let place = match cfg!(target_os = "macos") {
+            true => "Runs in the menu bar without opening this window.",
+            false => "Runs in the system tray without opening this window.",
+        };
+        let text = small_text(style).mt(px(1.)).child(place);
+        let error = self.autostart_error.clone().map(|error| {
+            field_error(error, cx)
+                .px(px(12.))
+                .pb(style.metrics.row_padding + px(3.))
+        });
+        div()
+            .child(
+                info_row(style)
+                    .child(div().flex_1().min_w_0().child(LABEL).child(text))
+                    .child(switch),
+            )
+            .children(error)
+    }
+
     /// The fingerprint and port that other devices need to know.
     fn render_this_computer(
         &self,
@@ -421,6 +461,8 @@ impl AllowedDevices {
             .children(line)
             .child(port)
             .children(error)
+            .child(divider(style))
+            .child(self.render_autostart(style, cx))
     }
 
     /// The parts of the page, of which only the list shrinks.

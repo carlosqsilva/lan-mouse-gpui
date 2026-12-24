@@ -201,6 +201,9 @@ By default the graphical frontend will open when running `lan-mouse`.
 Closing the window keeps Lan Mouse running in the background. Reopen the window or quit from the menu bar (MacOS) or the system tray (Linux).
 Without a system tray, closing the window quits.
 
+To start it whenever you log in, turn on `Start at login` in the tab "This computer". It then runs in the background
+without opening the window.
+
 To connect a device you want to control, simply click the `Add` button and enter the hostname
 of the device.
 

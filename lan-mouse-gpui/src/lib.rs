@@ -4,6 +4,7 @@
 
 mod access;
 mod arrangement;
+mod autostart;
 mod client_row;
 mod controls;
 mod daemon;
@@ -150,16 +151,36 @@ fn handle_status_item(mut events: UnboundedReceiver<StatusItemEvent>, cx: &mut A
 }
 
 /// Keeps the app running without a window if there is a system tray to reopen
-/// it from. Otherwise it quits with its window.
+/// it from. Otherwise it quits with its window, which is shown even if the app
+/// was started `hidden`.
 #[cfg(target_os = "linux")]
-fn setup_tray(cx: &mut App) {
-    let tray = cx.background_executor().spawn(async { tray::setup() });
-    cx.spawn(async move |cx| match tray.await {
-        Ok(events) => cx.update(|cx| {
-            cx.set_quit_mode(QuitMode::Explicit);
-            handle_status_item(events, cx);
-        }),
-        Err(e) => log::warn!("no system tray, closing the window quits: {e}"),
+fn setup_tray(hidden: bool, cx: &mut App) {
+    use std::time::Duration;
+
+    // the panel may start later than this app when logging in
+    let mut retries = if hidden { 30 } else { 0 };
+    cx.spawn(async move |cx| {
+        loop {
+            let executor = cx.background_executor();
+            match executor.spawn(async { tray::setup() }).await {
+                Ok(events) => {
+                    return cx.update(|cx| {
+                        cx.set_quit_mode(QuitMode::Explicit);
+                        handle_status_item(events, cx);
+                    });
+                }
+                Err(e) if retries == 0 => {
+                    log::warn!("no system tray, closing the window quits: {e}");
+                    break;
+                }
+                Err(e) => log::debug!("no system tray yet: {e}"),
+            }
+            retries -= 1;
+            executor.timer(Duration::from_secs(1)).await;
+        }
+        if hidden {
+            cx.update(show_main_window);
+        }
     })
     .detach();
 }
@@ -302,6 +323,7 @@ pub fn run(mut service: impl Service, commit: String) -> io::Result<()> {
             }
         })
         .detach();
+        let hidden = autostart::is_hidden_start();
         #[cfg(target_os = "macos")]
         {
             // No Dock icon: Lan Mouse lives in the menu bar.
@@ -311,13 +333,16 @@ pub fn run(mut service: impl Service, commit: String) -> io::Result<()> {
         }
         #[cfg(target_os = "linux")]
         {
-            setup_tray(cx);
+            setup_tray(hidden, cx);
             if let Some(instance) = instance {
                 handle_status_item(instance, cx);
             }
         }
-        // e.g. for a login item that should only show up in the menu bar
-        if cfg!(not(target_os = "macos")) || std::env::var_os("LAN_MOUSE_HIDDEN").is_none() {
+        if hidden {
+            // the daemon would wait for the window otherwise
+            #[cfg(target_os = "linux")]
+            Daemon::global(cx).update(cx, |daemon, _| daemon.set_window_id(None));
+        } else {
             show_main_window(cx);
         }
         #[cfg(all(target_os = "macos", feature = "driver"))]
