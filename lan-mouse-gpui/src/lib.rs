@@ -9,12 +9,15 @@ mod daemon;
 #[cfg(target_os = "macos")]
 mod macos_accessibility;
 #[cfg(target_os = "macos")]
+mod macos_colors;
+#[cfg(target_os = "macos")]
 // some functions are only used by the self-test
 #[cfg_attr(not(feature = "driver"), allow(dead_code))]
 mod macos_status_item;
 mod main_view;
 #[cfg(target_os = "linux")]
 mod single_instance;
+mod style;
 #[cfg(target_os = "linux")]
 mod tray;
 #[cfg(target_os = "linux")]
@@ -255,6 +258,7 @@ pub fn run(mut service: impl Service) -> io::Result<()> {
     app.on_reopen(show_main_window);
     app.run(move |cx| {
         init(cx);
+        style::init(cx);
         Daemon::init(service, cx);
         cx.on_app_quit(|cx| {
             Daemon::global(cx).update(cx, |daemon, _| daemon.stop_service());

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use gpui_kit::component::{
-    ActiveTheme, Sizable, Theme,
+    ActiveTheme, Sizable,
     alert::Alert,
     button::{Button, ButtonVariants},
 };
@@ -13,6 +13,7 @@ use crate::{
     arrangement::{Arrangement, DeviceClicked},
     client_row::ClientRow,
     daemon::Daemon,
+    style,
 };
 
 pub struct MainView {
@@ -25,9 +26,9 @@ pub struct MainView {
 
 impl MainView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Theme::sync_system_appearance(Some(window), cx);
+        style::sync(window, cx);
         cx.observe_window_appearance(window, |_, window, cx| {
-            Theme::sync_system_appearance(Some(window), cx);
+            style::sync(window, cx);
         })
         .detach();
 

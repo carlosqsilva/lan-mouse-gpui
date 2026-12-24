@@ -22,6 +22,7 @@ log = "0.4.20"
 ashpd = { version = "0.13.9", default-features = false, features = [
     "async-io",
     "raw_handle",
+    "settings",
     "wayland",
 ] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
