@@ -55,7 +55,9 @@ pub struct EdgePoint {
 }
 
 /// Part of a side, from 0 (top / left end) to 1 (bottom / right end).
-/// Never empty, `start` is always less than `end`.
+///
+/// Can extend past either end, for a device that is larger than the side, but
+/// always includes a part of it. Never empty, `start` is less than `end`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "(f64, f64)", into = "(f64, f64)")]
 pub struct EdgeRange {
@@ -67,7 +69,7 @@ pub struct EdgeRange {
 impl Eq for EdgeRange {}
 
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
-#[error("invalid range {0} to {1}, expected 0 <= start < end <= 1")]
+#[error("invalid range {0} to {1}, expected start < end, with a part between 0 and 1")]
 pub struct InvalidEdgeRange(f64, f64);
 
 impl EdgeRange {
@@ -76,11 +78,19 @@ impl EdgeRange {
 
     pub fn new(start: f64, end: f64) -> Result<Self, InvalidEdgeRange> {
         // also rejects NaN
-        if 0. <= start && start < end && end <= 1. {
+        if start.is_finite() && end.is_finite() && start < end && start < 1. && end > 0. {
             Ok(Self { start, end })
         } else {
             Err(InvalidEdgeRange(start, end))
         }
+    }
+
+    pub fn start(&self) -> f64 {
+        self.start
+    }
+
+    pub fn end(&self) -> f64 {
+        self.end
     }
 
     pub fn is_full(&self) -> bool {
@@ -102,9 +112,11 @@ impl EdgeRange {
         ((fraction - self.start) / (self.end - self.start)).clamp(0., 1.)
     }
 
-    /// convert a point relative to this range to a point of the side
+    /// Convert a point relative to this range to a point of the side.
+    /// Points past its ends are moved to the closest end.
     pub fn to_side(&self, relative: f64) -> f64 {
-        (self.start + relative * (self.end - self.start)).clamp(self.start, self.end)
+        (self.start + relative * (self.end - self.start))
+            .clamp(self.start.max(0.), self.end.min(1.))
     }
 }
 
@@ -199,6 +211,12 @@ fn range(side: &[Extent]) -> Option<(f64, f64)> {
     side.iter()
         .map(|e| (e.start, e.end))
         .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
+/// Coordinates where a side starts and ends, i.e. what 0 and 1 of
+/// [`EdgePoint::fraction`] refer to. `None` if there are no displays.
+pub fn side_span(displays: &[Display], pos: Position) -> Option<(f64, f64)> {
+    range(&side(displays, pos))
 }
 
 /// Where along the given side a point is, see [`EdgePoint::fraction`].
@@ -337,14 +355,42 @@ mod tests {
         for (start, end) in [
             (0.5, 0.5),
             (0.6, 0.5),
-            (-0.1, 0.5),
-            (0.5, 1.1),
+            // no part of the side
+            (-0.5, 0.),
+            (1., 1.5),
             (f64::NAN, 1.),
             (0., f64::NAN),
+            (f64::NEG_INFINITY, 1.),
+            (0., f64::INFINITY),
         ] {
             assert!(EdgeRange::new(start, end).is_err(), "{start} {end}");
         }
         assert_eq!(EdgeRange::new(0., 1.), Ok(EdgeRange::FULL));
+    }
+
+    #[test]
+    fn a_range_can_extend_past_the_side() {
+        // e.g. a device twice as high as this side, centered
+        let range = EdgeRange::new(-0.5, 1.5).unwrap();
+        assert!(range.contains(0.) && range.contains(1.));
+        assert_eq!(range.to_relative(0.), 0.25);
+        assert_eq!(range.to_relative(1.), 0.75);
+        assert_eq!(range.to_side(0.5), 0.5);
+        // the parts of the device that are not next to the side
+        assert_eq!(range.to_side(0.1), 0.);
+        assert_eq!(range.to_side(1.), 1.);
+
+        let above = EdgeRange::new(-1., 0.5).unwrap();
+        let below = EdgeRange::new(0.5, 2.).unwrap();
+        assert!(!above.overlaps(&below) && above.overlaps(&range));
+    }
+
+    #[test]
+    fn side_spans() {
+        let displays = [display(0, 0, 1000, 800), display(1000, -200, 500, 600)];
+        assert_eq!(side_span(&displays, Position::Left), Some((0., 800.)));
+        assert_eq!(side_span(&displays, Position::Right), Some((-200., 400.)));
+        assert_eq!(side_span(&[], Position::Left), None);
     }
 
     #[test]

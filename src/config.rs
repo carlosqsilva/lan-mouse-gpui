@@ -577,7 +577,7 @@ mod tests {
 
     #[test]
     fn invalid_range_is_an_error() {
-        for range in ["[0.5, 0.5]", "[0.0, 2.0]", "[0.5]"] {
+        for range in ["[0.5, 0.5]", "[1.0, 2.0]", "[0.5]"] {
             let toml = format!("range = {range}");
             assert!(toml::from_str::<TomlClient>(&toml).is_err(), "{range}");
         }

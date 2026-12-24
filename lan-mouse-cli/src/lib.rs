@@ -63,7 +63,7 @@ enum CliSubcommand {
     /// set position
     SetPosition { id: ClientHandle, pos: Position },
     /// set the part of the side the client is at, e.g. `0 0.5` for the
-    /// upper / left half
+    /// upper / left half. Can extend past 0 and 1 if the client is larger.
     #[command(allow_negative_numbers = true)]
     SetRange {
         id: ClientHandle,
@@ -141,7 +141,10 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
                     for (handle, config, state) in clients {
                         let host = config.hostname.unwrap_or("unknown".to_owned());
                         let port = config.port;
-                        let pos = config.pos;
+                        let pos = match config.range.is_full() {
+                            true => config.pos.to_string(),
+                            false => format!("{}, {}", config.pos, config.range),
+                        };
                         let active = state.active;
                         let ips = state.ips;
                         println!(
