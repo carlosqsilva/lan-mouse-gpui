@@ -6,16 +6,33 @@ use std::{fs::File, io::BufReader};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+use dimpl::{
+    DtlsCertificate,
+    certificate::{CertificateError, generate_self_signed_certificate},
+    crypto::rust_crypto,
+};
+use pem::Pem;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use webrtc_dtls::crypto::Certificate;
+
+// not the usual tag, kept to be compatible with existing files
+const PRIVATE_KEY_TAG: &str = "PRIVATE_KEY";
+const CERTIFICATE_TAG: &str = "CERTIFICATE";
 
 #[derive(Debug, Error)]
 pub enum Error {
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error(transparent)]
-    Dtls(#[from] webrtc_dtls::Error),
+    #[error("could not generate a certificate: {0}")]
+    Generate(#[from] CertificateError),
+    #[error("invalid certificate file: {0}")]
+    Pem(#[from] pem::PemError),
+    #[error(
+        "invalid certificate file: expected a {PRIVATE_KEY_TAG} followed by a {CERTIFICATE_TAG}"
+    )]
+    MissingBlock,
+    #[error("invalid certificate file: only ECDSA keys (P-256 or P-384) are supported")]
+    UnsupportedKey,
 }
 
 pub fn generate_fingerprint(cert: &[u8]) -> String {
@@ -29,22 +46,49 @@ pub fn generate_fingerprint(cert: &[u8]) -> String {
     bytes.join(":").to_lowercase()
 }
 
-pub fn certificate_fingerprint(cert: &Certificate) -> String {
-    let certificate = cert.certificate.first().expect("certificate missing");
-    generate_fingerprint(certificate)
+pub fn certificate_fingerprint(cert: &DtlsCertificate) -> String {
+    generate_fingerprint(&cert.certificate)
 }
 
 /// load certificate from file
-pub fn load_certificate(path: &Path) -> Result<Certificate, Error> {
+pub fn load_certificate(path: &Path) -> Result<DtlsCertificate, Error> {
     let f = File::open(path)?;
 
     let mut reader = BufReader::new(f);
     let mut pem = String::new();
     reader.read_to_string(&mut pem)?;
-    Ok(Certificate::from_pem(pem.as_str())?)
+    parse_pem(&pem)
 }
 
-pub(crate) fn load_or_generate_key_and_cert(path: &Path) -> Result<Certificate, Error> {
+/// The file contains the private key, followed by the certificate and
+/// optionally the rest of its chain, which is not used.
+fn parse_pem(pem: &str) -> Result<DtlsCertificate, Error> {
+    let blocks = pem::parse_many(pem)?;
+    let [key, certificate, ..] = blocks.as_slice() else {
+        return Err(Error::MissingBlock);
+    };
+    if key.tag() != PRIVATE_KEY_TAG || certificate.tag() != CERTIFICATE_TAG {
+        return Err(Error::MissingBlock);
+    }
+    // otherwise dimpl panics when connecting
+    rust_crypto::default_provider()
+        .key_provider
+        .load_private_key(key.contents())
+        .map_err(|_| Error::UnsupportedKey)?;
+    Ok(DtlsCertificate {
+        certificate: certificate.contents().to_vec(),
+        private_key: key.contents().to_vec(),
+    })
+}
+
+fn serialize_pem(cert: &DtlsCertificate) -> String {
+    pem::encode_many(&[
+        Pem::new(PRIVATE_KEY_TAG, cert.private_key.as_slice()),
+        Pem::new(CERTIFICATE_TAG, cert.certificate.as_slice()),
+    ])
+}
+
+pub(crate) fn load_or_generate_key_and_cert(path: &Path) -> Result<DtlsCertificate, Error> {
     if path.exists() && path.is_file() {
         Ok(load_certificate(path)?)
     } else {
@@ -52,9 +96,9 @@ pub(crate) fn load_or_generate_key_and_cert(path: &Path) -> Result<Certificate, 
     }
 }
 
-pub(crate) fn generate_key_and_cert(path: &Path) -> Result<Certificate, Error> {
-    let cert = Certificate::generate_self_signed(["ignored".to_owned()])?;
-    let serialized = cert.serialize_pem();
+pub(crate) fn generate_key_and_cert(path: &Path) -> Result<DtlsCertificate, Error> {
+    let cert = generate_self_signed_certificate()?;
+    let serialized = serialize_pem(&cert);
     let parent = path.parent().expect("is a path");
     fs::create_dir_all(parent)?;
     let f = File::create(path)?;
@@ -72,6 +116,49 @@ pub(crate) fn generate_key_and_cert(path: &Path) -> Result<Certificate, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Written by Lan Mouse 0.11. Only used here.
+    const OLD_FILE: &str = "\
+-----BEGIN PRIVATE_KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSwgzWaccIoe5lShO
+bR2bKCi43HbitSVFIg6W6+RakYmhRANCAAR5XL2C9rwpB0UjzAfQ4Gz6zXh/lUbV
+1x+vc+pZG67w4Elzx/gM1VWFiNB2fMl5iM4k937DC+EE4eJHzLMQ/BNt
+-----END PRIVATE_KEY-----
+
+-----BEGIN CERTIFICATE-----
+MIIBWzCCAQKgAwIBAgIUJMC9cIAVPgPb6RIXLmHrCQwjmjYwCgYIKoZIzj0EAwIw
+ITEfMB0GA1UEAwwWcmNnZW4gc2VsZiBzaWduZWQgY2VydDAgFw03NTAxMDEwMDAw
+MDBaGA80MDk2MDEwMTAwMDAwMFowITEfMB0GA1UEAwwWcmNnZW4gc2VsZiBzaWdu
+ZWQgY2VydDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABHlcvYL2vCkHRSPMB9Dg
+bPrNeH+VRtXXH69z6lkbrvDgSXPH+AzVVYWI0HZ8yXmIziT3fsML4QTh4kfMsxD8
+E22jFjAUMBIGA1UdEQQLMAmCB2lnbm9yZWQwCgYIKoZIzj0EAwIDRwAwRAIgNLV9
+r0eKkZLpOPJ3QTWSdHnGuT3TAaes1WWYHtM7OPUCIAc88sNwTAGWFL6BiDiy42N3
+aWNuoC1gccYqM2LJxTjG
+-----END CERTIFICATE-----
+";
+
+    /// Otherwise a device had to be authorized again after an update.
+    #[test]
+    fn existing_certificates_are_kept() {
+        let cert = parse_pem(OLD_FILE).unwrap();
+        assert_eq!(
+            certificate_fingerprint(&cert),
+            "6f:1d:10:22:87:ba:3d:fc:62:ec:d5:81:65:79:68:eb:\
+             44:1e:9a:1c:c4:d8:6d:33:1c:44:e7:94:35:85:89:55"
+        );
+        assert_eq!(serialize_pem(&cert).replace("\r\n", "\n"), OLD_FILE);
+    }
+
+    #[test]
+    fn invalid_certificate_files_are_errors() {
+        let generated = serialize_pem(&generate_self_signed_certificate().unwrap());
+        assert!(parse_pem(&generated).is_ok());
+        assert!(matches!(parse_pem(""), Err(Error::MissingBlock)));
+        let (_, certificate) = OLD_FILE.split_once("-----END PRIVATE_KEY-----\n").unwrap();
+        assert!(matches!(parse_pem(certificate), Err(Error::MissingBlock)));
+        let invalid = Pem::new(PRIVATE_KEY_TAG, b"invalid".as_slice()).to_string() + certificate;
+        assert!(matches!(parse_pem(&invalid), Err(Error::UnsupportedKey)));
+    }
 
     /// Authorized keys are stored as fingerprints, so the format must not change.
     #[test]

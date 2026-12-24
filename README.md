@@ -24,7 +24,7 @@ Focus lies on performance, ease of use and a maintainable implementation that ca
 
 ## Encryption
 
-Lan Mouse encrypts all network traffic using the DTLS implementation provided by [WebRTC.rs](https://github.com/webrtc-rs/webrtc).
+Lan Mouse encrypts all network traffic using DTLS 1.2, implemented by [dimpl](https://crates.io/crates/dimpl).
 There are currently no mitigations in place for timing side-channel attacks.
 
 ## OS Support

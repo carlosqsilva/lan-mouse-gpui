@@ -72,22 +72,16 @@ slab = "0.4.9"
 thiserror = "2.0.0"
 tokio-util = "0.7.11"
 local-channel = "0.1.5"
-webrtc-dtls = { version = "0.12.0", features = ["pem"] }
-webrtc-util = "0.11.0"
-rustls = { version = "0.23.12", default-features = false, features = [
-    "std",
-    "ring",
+dimpl = { version = "0.10.0", default-features = false, features = [
+    "rust-crypto",
+    "rcgen",
 ] }
-sha2 = "0.10.8"
+pem = "4.0.1"
+sha2 = "0.11.3"
 notify = "9.0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.148"
-
-# sha2 0.10 only uses the SHA-256 instructions of Apple chips with `asm`; this
-# also enables it for webrtc-dtls, which shares the crate
-[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-sha2 = { version = "0.10.8", features = ["asm"] }
 
 [features]
 default = [

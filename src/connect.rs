@@ -1,39 +1,29 @@
 use crate::client::{ClientManager, Placement};
 use crate::config::local_commit;
-use crate::listen::peer_fingerprint;
+use crate::crypto::generate_fingerprint;
+use crate::dtls::{self, DtlsConn, DtlsError, DtlsReceiver};
+use crate::listen::decode_event;
+use dimpl::DtlsCertificate;
 use lan_mouse_ipc::{ClientHandle, DEFAULT_PORT, DisplayGeometry, PlacementReply, Position};
 use lan_mouse_proto::{MAX_EVENT_SIZE, PlacementResult, ProtoEvent};
 use local_channel::mpsc::{Receiver, Sender, channel};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    io,
     net::SocketAddr,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 use thiserror::Error;
 use tokio::{
-    net::UdpSocket,
     sync::Mutex,
     task::{JoinSet, spawn_local},
 };
-use webrtc_dtls::{
-    config::{Config, ExtendedMasterSecretType},
-    conn::DTLSConn,
-    crypto::Certificate,
-};
-use webrtc_util::Conn;
 
 #[derive(Debug, Error)]
 pub(crate) enum LanMouseConnectionError {
     #[error(transparent)]
-    Bind(#[from] io::Error),
-    #[error(transparent)]
-    Dtls(#[from] webrtc_dtls::Error),
-    #[error(transparent)]
-    Webrtc(#[from] webrtc_util::Error),
+    Dtls(#[from] DtlsError),
     #[error("not connected")]
     NotConnected,
     #[error("no IP address found for this device")]
@@ -45,6 +35,8 @@ pub(crate) enum LanMouseConnectionError {
     #[error("connection timed out")]
     Timeout,
 }
+
+type Connection = (DtlsConn, DtlsReceiver);
 
 const DEFAULT_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -73,40 +65,22 @@ type Retries = Rc<RefCell<HashMap<ClientHandle, Retry>>>;
 
 async fn connect(
     addr: SocketAddr,
-    cert: Certificate,
-) -> Result<(Arc<dyn Conn + Sync + Send>, SocketAddr), (SocketAddr, LanMouseConnectionError)> {
+    cert: DtlsCertificate,
+) -> Result<(Connection, SocketAddr), (SocketAddr, LanMouseConnectionError)> {
     log::info!("connecting to {addr} ...");
-    let conn = Arc::new(
-        UdpSocket::bind("0.0.0.0:0")
-            .await
-            .map_err(|e| (addr, e.into()))?,
-    );
-    conn.connect(addr).await.map_err(|e| (addr, e.into()))?;
-    let config = Config {
-        certificates: vec![cert],
-        server_name: "ignored".to_owned(),
-        insecure_skip_verify: true,
-        extended_master_secret: ExtendedMasterSecretType::Require,
-        ..Default::default()
-    };
-    let timeout = tokio::time::sleep(DEFAULT_CONNECTION_TIMEOUT);
-    tokio::select! {
-        _ = timeout => Err((addr, LanMouseConnectionError::Timeout)),
-        result = DTLSConn::new(conn, config, true, None) => match result {
-            Ok(dtls_conn) => Ok((Arc::new(dtls_conn), addr)),
-            // sent if our certificate is not authorized
-            Err(webrtc_dtls::Error::ErrAlertFatalOrClose) => {
-                Err((addr, LanMouseConnectionError::Refused))
-            }
-            Err(e) => Err((addr, e.into())),
-        }
+    match tokio::time::timeout(DEFAULT_CONNECTION_TIMEOUT, dtls::connect(addr, cert)).await {
+        Ok(Ok(conn)) => Ok((conn, addr)),
+        // sent if our certificate is not authorized
+        Ok(Err(DtlsError::Refused)) => Err((addr, LanMouseConnectionError::Refused)),
+        Ok(Err(e)) => Err((addr, e.into())),
+        Err(_) => Err((addr, LanMouseConnectionError::Timeout)),
     }
 }
 
 async fn connect_any(
     addrs: &[SocketAddr],
-    cert: Certificate,
-) -> Result<(Arc<dyn Conn + Send + Sync>, SocketAddr), LanMouseConnectionError> {
+    cert: DtlsCertificate,
+) -> Result<(Connection, SocketAddr), LanMouseConnectionError> {
     let mut error = LanMouseConnectionError::NoAddress;
     let mut joinset = JoinSet::new();
     for &addr in addrs {
@@ -127,9 +101,9 @@ async fn connect_any(
 }
 
 pub(crate) struct LanMouseConnection {
-    cert: Certificate,
+    cert: DtlsCertificate,
     client_manager: ClientManager,
-    conns: Rc<Mutex<HashMap<SocketAddr, Arc<dyn Conn + Send + Sync>>>>,
+    conns: Rc<Mutex<HashMap<SocketAddr, DtlsConn>>>,
     connecting: Rc<Mutex<HashSet<ClientHandle>>>,
     retries: Retries,
     recv_rx: Receiver<(ClientHandle, ProtoEvent)>,
@@ -138,7 +112,7 @@ pub(crate) struct LanMouseConnection {
 }
 
 impl LanMouseConnection {
-    pub(crate) fn new(cert: Certificate, client_manager: ClientManager) -> Self {
+    pub(crate) fn new(cert: DtlsCertificate, client_manager: ClientManager) -> Self {
         let (recv_tx, recv_rx) = channel();
         Self {
             cert,
@@ -172,7 +146,7 @@ impl LanMouseConnection {
                 if !self.client_manager.alive(handle) {
                     return Err(LanMouseConnectionError::TargetEmulationDisabled);
                 }
-                match conn.send(buf).await {
+                match conn.send(buf) {
                     Ok(_) => {}
                     Err(e) => {
                         log::warn!("client {handle} failed to send: {e}");
@@ -228,9 +202,9 @@ impl LanMouseConnection {
 #[allow(clippy::too_many_arguments)]
 async fn connect_to_handle(
     client_manager: ClientManager,
-    cert: Certificate,
+    cert: DtlsCertificate,
     handle: ClientHandle,
-    conns: Rc<Mutex<HashMap<SocketAddr, Arc<dyn Conn + Send + Sync>>>>,
+    conns: Rc<Mutex<HashMap<SocketAddr, DtlsConn>>>,
     connecting: Rc<Mutex<HashSet<ClientHandle>>>,
     retries: Retries,
     tx: Sender<(ClientHandle, ProtoEvent)>,
@@ -246,7 +220,7 @@ async fn connect_to_handle(
             .collect::<Vec<_>>();
         log::info!("client ({handle}) connecting ... (ips: {addrs:?})");
         let res = connect_any(&addrs, cert).await;
-        let (conn, addr) = match res {
+        let ((conn, receiver), addr) = match res {
             Ok(c) => c,
             Err(e) => {
                 let previous = retries.borrow().get(&handle).copied();
@@ -262,9 +236,8 @@ async fn connect_to_handle(
         retries.borrow_mut().remove(&handle);
         client_manager.set_connect_error(handle, None);
         client_manager.set_active_addr(handle, Some(addr));
-        if let Some(fingerprint) = peer_fingerprint(&conn).await {
-            client_manager.set_fingerprint(handle, fingerprint);
-        }
+        let fingerprint = generate_fingerprint(conn.peer_certificate());
+        client_manager.set_fingerprint(handle, fingerprint);
         conns.lock().await.insert(addr, conn.clone());
         connecting.lock().await.remove(&handle);
 
@@ -288,6 +261,7 @@ async fn connect_to_handle(
             handle,
             addr,
             conn,
+            receiver,
             conns,
             tx,
             ping_response.clone(),
@@ -335,7 +309,7 @@ async fn ping_pong(
     client_manager: ClientManager,
     handle: ClientHandle,
     addr: SocketAddr,
-    conn: Arc<dyn Conn + Send + Sync>,
+    conn: DtlsConn,
     ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
 ) {
     let mut placement = PlacementSender::default();
@@ -344,9 +318,9 @@ async fn ping_pong(
 
         // send 4 pings, at least one must be answered
         for _ in 0..4 {
-            if let Err(e) = conn.send(&buf[..len]).await {
+            if let Err(e) = conn.send(&buf[..len]) {
                 log::warn!("{addr}: send error `{e}`, closing connection");
-                let _ = conn.close().await;
+                conn.close().await;
                 break;
             }
             log::trace!("PING >->->->->- {addr}");
@@ -355,7 +329,7 @@ async fn ping_pong(
                 log::debug!("{event} >->->->->- {addr}");
                 let (buf, len): ([u8; MAX_EVENT_SIZE], usize) = event.into();
                 // a broken connection is handled by the next ping
-                let _ = conn.send(&buf[..len]).await;
+                let _ = conn.send(&buf[..len]);
             }
 
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -363,7 +337,7 @@ async fn ping_pong(
 
         if !ping_response.borrow_mut().remove(&addr) {
             log::warn!("{addr} did not respond, closing connection");
-            let _ = conn.close().await;
+            conn.close().await;
             return;
         }
     }
@@ -389,20 +363,21 @@ impl PeerDisplays {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn receive_loop(
     client_manager: ClientManager,
     handle: ClientHandle,
     addr: SocketAddr,
-    conn: Arc<dyn Conn + Send + Sync>,
-    conns: Rc<Mutex<HashMap<SocketAddr, Arc<dyn Conn + Send + Sync>>>>,
+    conn: DtlsConn,
+    mut receiver: DtlsReceiver,
+    conns: Rc<Mutex<HashMap<SocketAddr, DtlsConn>>>,
     tx: Sender<(ClientHandle, ProtoEvent)>,
     ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
 ) {
-    let mut buf = [0u8; MAX_EVENT_SIZE];
     let mut sent_hello = false;
     let mut displays = PeerDisplays::default();
-    while conn.recv(&mut buf).await.is_ok() {
-        match buf.try_into() {
+    while let Some(message) = receiver.recv().await {
+        match decode_event(&message) {
             Ok(event) => {
                 log::trace!("{addr} <==<==<== {event}");
                 match event {
@@ -419,7 +394,7 @@ async fn receive_loop(
                                 commit: local_commit(),
                             }
                             .into();
-                            if let Err(e) = conn.send(&buf[..len]).await {
+                            if let Err(e) = conn.send(&buf[..len]) {
                                 log::debug!("hello reply to {addr} failed: {e}");
                             }
                         }
@@ -452,7 +427,6 @@ async fn receive_loop(
             Err(e) => log::debug!("ignoring undecodable event from {addr}: {e}"),
         }
     }
-    log::warn!("recv error");
     disconnect(&client_manager, handle, addr, &conns).await;
 }
 
@@ -460,7 +434,7 @@ async fn disconnect(
     client_manager: &ClientManager,
     handle: ClientHandle,
     addr: SocketAddr,
-    conns: &Mutex<HashMap<SocketAddr, Arc<dyn Conn + Send + Sync>>>,
+    conns: &Mutex<HashMap<SocketAddr, DtlsConn>>,
 ) {
     log::warn!("client ({handle}) @ {addr} connection closed");
     conns.lock().await.remove(&addr);
