@@ -17,7 +17,7 @@ use toml;
 use toml_edit::{self, DocumentMut};
 
 use lan_mouse_cli::CliArgs;
-use lan_mouse_ipc::{DEFAULT_PORT, Position};
+use lan_mouse_ipc::{DEFAULT_PORT, EdgeRange, Position};
 
 use input_event::scancode::{
     self,
@@ -72,6 +72,7 @@ struct TomlClient {
     ips: Option<Vec<IpAddr>>,
     port: Option<u16>,
     position: Option<Position>,
+    range: Option<EdgeRange>,
     activate_on_startup: Option<bool>,
     enter_hook: Option<String>,
     leave_hook: Option<String>,
@@ -117,7 +118,7 @@ struct Args {
     command: Option<Command>,
 }
 
-#[derive(Subcommand, Clone, Debug, Eq, PartialEq)]
+#[derive(Subcommand, Clone, Debug, PartialEq)]
 pub enum Command {
     /// test input emulation
     TestEmulation(TestEmulationArgs),
@@ -224,6 +225,7 @@ pub struct ConfigClient {
     pub hostname: Option<String>,
     pub port: u16,
     pub pos: Position,
+    pub range: EdgeRange,
     pub active: bool,
     pub enter_hook: Option<String>,
     pub leave_hook: Option<String>,
@@ -238,11 +240,13 @@ impl From<TomlClient> for ConfigClient {
         let ips = HashSet::from_iter(toml.ips.into_iter().flatten());
         let port = toml.port.unwrap_or(DEFAULT_PORT);
         let pos = toml.position.unwrap_or_default();
+        let range = toml.range.unwrap_or_default();
         Self {
             ips,
             hostname,
             port,
             pos,
+            range,
             active,
             enter_hook,
             leave_hook,
@@ -263,6 +267,7 @@ impl From<ConfigClient> for TomlClient {
             Some(client.port)
         };
         let position = Some(client.pos);
+        let range = (!client.range.is_full()).then_some(client.range);
         let activate_on_startup = if client.active { Some(true) } else { None };
         let enter_hook = client.enter_hook;
         let leave_hook = client.leave_hook;
@@ -272,6 +277,7 @@ impl From<ConfigClient> for TomlClient {
             ips,
             port,
             position,
+            range,
             activate_on_startup,
             enter_hook,
             leave_hook,
@@ -541,5 +547,39 @@ impl Config {
         let _ = self.watch();
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client(toml: &str) -> ConfigClient {
+        toml::from_str::<TomlClient>(toml).unwrap().into()
+    }
+
+    #[test]
+    fn clients_occupy_the_entire_side_by_default() {
+        let client = client("position = \"left\"");
+        assert!(client.range.is_full());
+        // not written to configurations that don't use it
+        assert_eq!(TomlClient::from(client).range, None);
+    }
+
+    #[test]
+    fn range_is_kept_when_saving() {
+        let client = client("range = [0, 0.5]");
+        let range = EdgeRange::new(0., 0.5).unwrap();
+        assert_eq!(client.range, range);
+        let saved = toml::to_string(&TomlClient::from(client)).unwrap();
+        assert_eq!(self::client(&saved).range, range);
+    }
+
+    #[test]
+    fn invalid_range_is_an_error() {
+        for range in ["[0.5, 0.5]", "[0.0, 2.0]", "[0.5]"] {
+            let toml = format!("range = {range}");
+            assert!(toml::from_str::<TomlClient>(&toml).is_err(), "{range}");
+        }
     }
 }

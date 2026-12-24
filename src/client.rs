@@ -8,7 +8,9 @@ use std::{
 use slab::Slab;
 use tokio::sync::Notify;
 
-use lan_mouse_ipc::{ClientConfig, ClientHandle, ClientState, DisplayGeometry, Position};
+use lan_mouse_ipc::{
+    ClientConfig, ClientHandle, ClientState, DisplayGeometry, EdgeRange, Position,
+};
 
 use crate::config::ConfigClient;
 
@@ -41,6 +43,7 @@ impl ClientManager {
             fix_ips: config_client.ips.into_iter().collect(),
             port: config_client.port,
             pos: config_client.pos,
+            range: config_client.range,
             cmd: config_client.enter_hook,
             leave_cmd: config_client.leave_hook,
         };
@@ -118,19 +121,20 @@ impl ClientManager {
             .map(|p| p as ClientHandle)
     }
 
-    /// get the client at the given position
-    pub fn client_at(&self, pos: Position) -> Option<ClientHandle> {
+    /// get the other active clients that occupy the same part of a side
+    pub(crate) fn overlapping(&self, handle: ClientHandle) -> Vec<ClientHandle> {
+        let Some((pos, range)) = self.get_pos(handle) else {
+            return vec![];
+        };
         self.clients
             .borrow()
             .iter()
-            .find_map(|(k, (c, s))| {
-                if s.active && c.pos == pos {
-                    Some(k)
-                } else {
-                    None
-                }
+            .map(|(k, client)| (k as ClientHandle, client))
+            .filter(|&(k, (c, s))| {
+                k != handle && s.active && c.pos == pos && c.range.overlaps(&range)
             })
-            .map(|p| p as ClientHandle)
+            .map(|(k, _)| k)
+            .collect()
     }
 
     pub(crate) fn get_hostname(&self, handle: ClientHandle) -> Option<String> {
@@ -140,12 +144,12 @@ impl ClientManager {
             .and_then(|(c, _)| c.hostname.clone())
     }
 
-    /// get the position of the corresponding client
-    pub(crate) fn get_pos(&self, handle: ClientHandle) -> Option<Position> {
+    /// get the position of the corresponding client and the part of the side it occupies
+    pub(crate) fn get_pos(&self, handle: ClientHandle) -> Option<(Position, EdgeRange)> {
         self.clients
             .borrow()
             .get(handle as usize)
-            .map(|(c, _)| c.pos)
+            .map(|(c, _)| (c.pos, c.range))
     }
 
     /// remove a client from the list
@@ -235,6 +239,19 @@ impl ClientManager {
             Some((c, s)) if c.pos != pos => {
                 log::info!("update pos {handle} {} -> {}", c.pos, pos);
                 c.pos = pos;
+                s.active
+            }
+            _ => false,
+        }
+    }
+
+    /// update the part of the side the client occupies
+    /// returns true, if a change of the capture is required (range changed & client is active)
+    pub(crate) fn set_range(&self, handle: ClientHandle, range: EdgeRange) -> bool {
+        match self.clients.borrow_mut().get_mut(handle as usize) {
+            Some((c, s)) if c.range != range => {
+                log::info!("update range {handle} {} -> {range}", c.range);
+                c.range = range;
                 s.active
             }
             _ => false,
@@ -370,6 +387,27 @@ impl ClientManager {
 mod tests {
     use super::*;
     use futures::FutureExt;
+
+    #[test]
+    fn only_overlapping_clients_conflict() {
+        let clients = ClientManager::default();
+        let add = |pos, start, end| {
+            let handle = clients.add_client();
+            clients.set_pos(handle, pos);
+            clients.set_range(handle, EdgeRange::new(start, end).unwrap());
+            clients.activate_client(handle);
+            handle
+        };
+        let top = add(Position::Left, 0., 0.5);
+        let bottom = add(Position::Left, 0.5, 1.);
+        add(Position::Right, 0., 1.);
+        assert!(clients.overlapping(top).is_empty());
+
+        let middle = add(Position::Left, 0.25, 0.75);
+        assert_eq!(clients.overlapping(middle), [top, bottom]);
+        clients.deactivate_client(top);
+        assert_eq!(clients.overlapping(middle), [bottom]);
+    }
 
     #[test]
     fn connection_changes_are_reported_once() {

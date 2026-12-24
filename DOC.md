@@ -77,6 +77,16 @@ depend on the resolution of either device.
 A side consists of the displays that touch the outermost coordinate in that direction.
 The conversion between coordinates and fractions is in `input-event/src/geometry.rs`.
 
+A client can occupy a range of a side instead of all of it. The controlling device
+converts between its side and that range, so the messages always refer to the entire side
+of the controlled device, and that one doesn't need to know the range. The portal on KDE only accepts barriers along entire
+edges, so the capture is released again if the edge is crossed where no client is.
+
+If two devices are configured to control each other, returning to the controlling device
+also starts a capture for it on the controlled one. In this case `EnterAt` is left out,
+as the ranges on both devices can differ and `LeaveAt` already placed the cursor.
+Other clients on that side are not entered while the device is being controlled from there.
+
 Unknown messages are skipped. If one of the devices runs a version without these
 messages, or doesn't know its display geometry, the cursor continues from where it was
 last on the entered device and returns to where it had left.

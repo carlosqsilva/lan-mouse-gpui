@@ -298,6 +298,9 @@ port = 4242
 [[clients]]
 # position (left | right | top | bottom)
 position = "right"
+# optional part of that side occupied by the client, from 0 (top / left end)
+# to 1 (bottom / right end), defaults to the entire side
+range = [0.0, 0.5]
 # hostname
 hostname = "iridium"
 # activate this client immediately when lan-mouse is started
@@ -318,6 +321,9 @@ port = 4242
 ```
 
 Where `left` can be either `left`, `right`, `top` or `bottom`.
+
+Multiple clients can be active on the same side if their `range`s don't overlap. The whole edge of the client is
+mapped to its range. The range can also be changed with `lan-mouse cli set-range <id> <start> <end>`.
 
 ## Roadmap
 - [x] Graphical frontend (GPUI)

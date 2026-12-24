@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub use input_event::geometry::Display as DisplayGeometry;
+pub use input_event::geometry::{Display as DisplayGeometry, EdgeRange, InvalidEdgeRange};
 use serde::{Deserialize, Serialize};
 
 mod connect;
@@ -141,6 +141,9 @@ pub struct ClientConfig {
     pub port: u16,
     /// position of a client on screen
     pub pos: Position,
+    /// part of the side at `pos` that is occupied by the client
+    #[serde(default)]
+    pub range: EdgeRange,
     /// enter hook
     pub cmd: Option<String>,
     /// leave hook
@@ -154,6 +157,7 @@ impl Default for ClientConfig {
             hostname: Default::default(),
             fix_ips: Default::default(),
             pos: Default::default(),
+            range: Default::default(),
             cmd: None,
             leave_cmd: None,
         }
@@ -256,6 +260,8 @@ pub enum FrontendRequest {
     UpdatePort(ClientHandle, u16),
     /// update position
     UpdatePosition(ClientHandle, Position),
+    /// update the occupied part of the side
+    UpdateRange(ClientHandle, EdgeRange),
     /// update fix-ips
     UpdateFixIps(ClientHandle, Vec<IpAddr>),
     /// request reenabling input capture

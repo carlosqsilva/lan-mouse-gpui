@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex};
 use crate::config::Config;
 use clap::Args;
 use futures::StreamExt;
-use input_capture::{self, CaptureError, CaptureEvent, InputCapture, InputCaptureError, Position};
+use input_capture::{
+    self, CaptureError, CaptureEvent, EdgeRange, InputCapture, InputCaptureError, Position,
+};
 use input_event::{Event, KeyboardEvent};
 
 #[derive(Args, Clone, Debug, Eq, PartialEq)]
@@ -16,11 +18,21 @@ pub async fn run(config: Config, _args: TestCaptureArgs) -> Result<(), InputCapt
     loop {
         let mut input_capture = InputCapture::new(backend, Arc::new(Mutex::new(None))).await?;
         log::info!("creating clients");
-        input_capture.create(0, Position::Left).await?;
-        input_capture.create(4, Position::Left).await?;
-        input_capture.create(1, Position::Right).await?;
-        input_capture.create(2, Position::Top).await?;
-        input_capture.create(3, Position::Bottom).await?;
+        input_capture
+            .create(0, Position::Left, EdgeRange::FULL)
+            .await?;
+        input_capture
+            .create(4, Position::Left, EdgeRange::FULL)
+            .await?;
+        input_capture
+            .create(1, Position::Right, EdgeRange::FULL)
+            .await?;
+        input_capture
+            .create(2, Position::Top, EdgeRange::FULL)
+            .await?;
+        input_capture
+            .create(3, Position::Bottom, EdgeRange::FULL)
+            .await?;
         if let Err(e) = do_capture(&mut input_capture).await {
             log::warn!("{e} - recreating capture");
         }

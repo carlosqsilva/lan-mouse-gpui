@@ -7,8 +7,8 @@ use std::{
 
 use futures::StreamExt;
 use input_capture::{
-    CaptureError, CaptureEvent, CaptureHandle, EdgePoint, InputCapture, InputCaptureError,
-    Position, WindowIdentifier,
+    CaptureError, CaptureEvent, CaptureHandle, EdgePoint, EdgeRange, InputCapture,
+    InputCaptureError, Position, WindowIdentifier,
 };
 use input_event::{Event, KeyboardEvent, scancode};
 use lan_mouse_proto::ProtoEvent;
@@ -58,14 +58,25 @@ pub(crate) enum CaptureType {
     EnterOnly,
 }
 
+/// the device that is currently controlling this one
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Controller {
+    /// side where it entered
+    pos: Position,
+    /// its capture, if it is also configured as a client
+    client: Option<CaptureHandle>,
+}
+
 #[derive(Clone, Debug)]
 enum CaptureRequest {
     /// capture must release the mouse and place it at the given point
     Release(Option<EdgePoint>),
     /// add a capture client
-    Create(CaptureHandle, Position, CaptureType),
+    Create(CaptureHandle, Position, EdgeRange, CaptureType),
     /// destory a capture client
     Destroy(CaptureHandle),
+    /// this device is now being controlled by another one or not anymore
+    SetController(Option<Controller>),
     /// reenable input capture
     Reenable,
     /// set release bind
@@ -89,6 +100,7 @@ impl Capture {
             cancellation_token: cancellation_token.clone(),
             captures: Default::default(),
             conn,
+            controller: None,
             enter_fraction: None,
             event_tx,
             request_rx,
@@ -124,11 +136,27 @@ impl Capture {
         &self,
         handle: CaptureHandle,
         pos: lan_mouse_ipc::Position,
+        range: EdgeRange,
         capture_type: CaptureType,
     ) {
         let pos = to_capture_pos(pos);
         self.request_tx
-            .send(CaptureRequest::Create(handle, pos, capture_type))
+            .send(CaptureRequest::Create(handle, pos, range, capture_type))
+            .expect("channel closed");
+    }
+
+    /// Must be called when a device starts or stops controlling this one, with
+    /// the side where it entered and its handle, if it is configured as a client.
+    pub(crate) fn set_controller(
+        &self,
+        controller: Option<(lan_mouse_ipc::Position, Option<CaptureHandle>)>,
+    ) {
+        let controller = controller.map(|(pos, client)| Controller {
+            pos: to_capture_pos(pos),
+            client,
+        });
+        self.request_tx
+            .send(CaptureRequest::SetController(controller))
             .expect("channel closed");
     }
 
@@ -174,8 +202,10 @@ struct CaptureTask {
     active_client: Option<CaptureHandle>,
     backend: Option<input_capture::Backend>,
     cancellation_token: CancellationToken,
-    captures: Vec<(CaptureHandle, Position, CaptureType)>,
+    captures: Vec<(CaptureHandle, Position, EdgeRange, CaptureType)>,
     conn: LanMouseConnection,
+    /// the device that is currently controlling this one
+    controller: Option<Controller>,
     /// where the active client was entered
     enter_fraction: Option<f64>,
     event_tx: Sender<ICaptureEvent>,
@@ -187,18 +217,26 @@ struct CaptureTask {
 }
 
 impl CaptureTask {
-    fn add_capture(&mut self, handle: CaptureHandle, pos: Position, capture_type: CaptureType) {
-        self.captures.push((handle, pos, capture_type));
+    fn add_capture(
+        &mut self,
+        handle: CaptureHandle,
+        pos: Position,
+        range: EdgeRange,
+        capture_type: CaptureType,
+    ) {
+        self.captures.push((handle, pos, range, capture_type));
     }
 
     fn remove_capture(&mut self, handle: CaptureHandle) {
         self.captures.retain(|&(h, ..)| handle != h);
     }
 
-    fn is_default_capture_at(&self, pos: Position) -> bool {
-        self.captures
-            .iter()
-            .any(|&(_, p, t)| p == pos && t == CaptureType::Default)
+    fn is_default_capture_at(&self, pos: Position, fraction: Option<f64>) -> bool {
+        // same default as in [`InputCapture`]
+        let fraction = fraction.unwrap_or(0.5);
+        self.captures.iter().any(|&(_, p, range, t)| {
+            p == pos && range.contains(fraction) && t == CaptureType::Default
+        })
     }
 
     fn get_pos(&self, handle: CaptureHandle) -> Position {
@@ -209,12 +247,20 @@ impl CaptureTask {
             .1
     }
 
-    fn get_type(&self, handle: CaptureHandle) -> CaptureType {
+    fn get_range(&self, handle: CaptureHandle) -> EdgeRange {
         self.captures
             .iter()
             .find(|(h, ..)| *h == handle)
             .expect("no such capture")
             .2
+    }
+
+    fn get_type(&self, handle: CaptureHandle) -> CaptureType {
+        self.captures
+            .iter()
+            .find(|(h, ..)| *h == handle)
+            .expect("no such capture")
+            .3
     }
 
     async fn run(mut self) {
@@ -232,7 +278,8 @@ impl CaptureTask {
                 tokio::select! {
                     r = self.request_rx.recv() => match r.expect("channel closed") {
                         CaptureRequest::Reenable => break,
-                        CaptureRequest::Create(h, p, t) => self.add_capture(h, p, t),
+                        CaptureRequest::Create(h, p, r, t) => self.add_capture(h, p, r, t),
+                        CaptureRequest::SetController(pos) => self.controller = pos,
                         CaptureRequest::Destroy(h) => self.remove_capture(h),
                         CaptureRequest::Release(_) => { /* nothing to do */ }
                         CaptureRequest::SetReleaseBind(bind) => {
@@ -275,9 +322,9 @@ impl CaptureTask {
 
     async fn create_captures(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
         let captures = self.captures.clone();
-        for (handle, pos, _type) in captures {
+        for (handle, pos, range, _type) in captures {
             tokio::select! {
-                r = capture.create(handle, pos) => r?,
+                r = capture.create(handle, pos, range) => r?,
                 _ = self.cancellation_token.cancelled() => return Ok(()),
             }
         }
@@ -316,6 +363,7 @@ impl CaptureTask {
                             if self.active_client == Some(handle) {
                                 log::info!("releasing capture: left remote client device region");
                                 let pos = self.get_pos(handle);
+                                let fraction = self.get_range(handle).to_side(fraction);
                                 self.release_capture(capture, Some(EdgePoint { pos, fraction })).await?;
                             }
                         }
@@ -330,9 +378,10 @@ impl CaptureTask {
                 e = self.request_rx.recv() => match e.expect("channel closed") {
                     CaptureRequest::Reenable => { /* already active */ },
                     CaptureRequest::Release(target) => self.release_capture(capture, target).await?,
-                    CaptureRequest::Create(h, p, t) => {
-                        self.add_capture(h, p, t);
-                        capture.create(h, p).await?;
+                    CaptureRequest::SetController(pos) => self.controller = pos,
+                    CaptureRequest::Create(h, p, r, t) => {
+                        self.add_capture(h, p, r, t);
+                        capture.create(h, p, r).await?;
                     }
                     CaptureRequest::Destroy(h) => {
                         // If the capture we're tearing down is the
@@ -381,9 +430,11 @@ impl CaptureTask {
         if self.get_type(handle) == CaptureType::EnterOnly {
             // if there is no active outgoing connection at the current capture,
             // we release the capture
-            if !self.is_default_capture_at(self.get_pos(handle)) {
-                log::info!("releasing capture: no active client at this position");
-                capture.release(None).await?;
+            if let CaptureEvent::Begin { fraction } = event {
+                if !self.is_default_capture_at(self.get_pos(handle), fraction) {
+                    log::info!("releasing capture: no active client at this position");
+                    capture.release(None).await?;
+                }
             }
             // we dont care about events from incoming handles except for releasing the capture
             return Ok(());
@@ -391,7 +442,20 @@ impl CaptureTask {
 
         // activated a new client
         if let CaptureEvent::Begin { fraction } = event {
-            self.enter_fraction = fraction;
+            let pos = self.get_pos(handle);
+            self.enter_fraction = match self.controller.take_if(|c| c.pos == pos) {
+                // The cursor returns to the device controlling this one, even if
+                // another client is configured at this part of the side.
+                Some(controller) if controller.client != Some(handle) => {
+                    log::info!("releasing capture: returning to the controlling device");
+                    return capture.release(None).await;
+                }
+                // It is told the place by `LeaveAt`. It may have configured a
+                // different range for this device, so entering it must not move
+                // the cursor again.
+                Some(_) => None,
+                None => fraction.map(|f| self.get_range(handle).to_relative(f)),
+            };
             if Some(handle) != self.active_client {
                 self.state = State::WaitingForAck;
                 self.active_client.replace(handle);
