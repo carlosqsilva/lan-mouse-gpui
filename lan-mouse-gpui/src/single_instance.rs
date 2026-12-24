@@ -13,7 +13,7 @@ use zbus::{
 
 use crate::StatusItemEvent;
 
-const PATH: &str = "/de/feschber/LanMouse";
+const PATH: &str = "/carlosqsilva/LanMouse";
 
 struct Application {
     events: UnboundedSender<StatusItemEvent>,

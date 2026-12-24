@@ -14,9 +14,9 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 use crate::StatusItemEvent;
 
-type Id = *mut c_void;
-type Class = *mut c_void;
-type Sel = *mut c_void;
+pub(crate) type Id = *mut c_void;
+pub(crate) type Class = *mut c_void;
+pub(crate) type Sel = *mut c_void;
 type Bool = i8;
 
 struct StatusItem {
@@ -115,7 +115,17 @@ unsafe fn set_button_image(button: Id) {
 }
 
 unsafe fn load_menubar_template() -> Option<Id> {
-    load_resource_image(c"menubar-template", c"png", MENUBAR_ICON_SIZE)
+    let bundle = msg_send_id(class(c"NSBundle"), sel(c"mainBundle"));
+    if bundle.is_null() {
+        return None;
+    }
+    // also finds the images for other resolutions
+    let image = msg_send_id_id(
+        bundle,
+        sel(c"imageForResource:"),
+        nsstring(c"MenuBarIconTemplate"),
+    );
+    (!image.is_null()).then_some(image)
 }
 
 unsafe fn load_app_icon() -> Option<Id> {
@@ -227,17 +237,17 @@ fn send(event: StatusItemEvent) {
     });
 }
 
-unsafe fn class(name: &CStr) -> Class {
+pub(crate) unsafe fn class(name: &CStr) -> Class {
     let class = objc_getClass(name.as_ptr());
     assert!(!class.is_null(), "missing Objective-C class {name:?}");
     class
 }
 
-unsafe fn sel(name: &CStr) -> Sel {
+pub(crate) unsafe fn sel(name: &CStr) -> Sel {
     sel_registerName(name.as_ptr())
 }
 
-unsafe fn nsstring(value: &CStr) -> Id {
+pub(crate) unsafe fn nsstring(value: &CStr) -> Id {
     msg_send_id_ptr(
         class(c"NSString"),
         sel(c"stringWithUTF8String:"),
@@ -260,7 +270,7 @@ extern "C" {}
 #[link(name = "objc")]
 extern "C" {
     #[link_name = "objc_msgSend"]
-    fn msg_send_id(receiver: Id, selector: Sel) -> Id;
+    pub(crate) fn msg_send_id(receiver: Id, selector: Sel) -> Id;
     #[link_name = "objc_msgSend"]
     fn msg_send_id_f64(receiver: Id, selector: Sel, value: c_double) -> Id;
     #[link_name = "objc_msgSend"]
@@ -268,7 +278,7 @@ extern "C" {
     #[link_name = "objc_msgSend"]
     fn msg_send_id_id_id(receiver: Id, selector: Sel, a: Id, b: Id) -> Id;
     #[link_name = "objc_msgSend"]
-    fn msg_send_id_id(receiver: Id, selector: Sel, a: Id) -> Id;
+    pub(crate) fn msg_send_id_id(receiver: Id, selector: Sel, a: Id) -> Id;
     #[link_name = "objc_msgSend"]
     fn msg_send_void_size(receiver: Id, selector: Sel, width: c_double, height: c_double);
     #[link_name = "objc_msgSend"]

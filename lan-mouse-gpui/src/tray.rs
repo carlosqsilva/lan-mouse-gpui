@@ -1,6 +1,6 @@
 //! System tray icon, through the StatusNotifierItem protocol.
 
-use std::sync::OnceLock;
+use std::{env, ffi::OsString, path::PathBuf, sync::OnceLock};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use ksni::{
@@ -11,12 +11,20 @@ use ksni::{
 
 use crate::StatusItemEvent;
 
-/// Not the app icon, which is black and invisible on a dark panel.
+/// Drawn in the text color of the panel. Has to be installed, as only the name
+/// is sent: `resources/icons` in the repository.
+fn icon_name() -> String {
+    format!("{}-tray-symbolic", crate::APP_ID)
+}
+
+/// Shown if the icon above is not installed, can't adapt to the panel.
 const ICON: &[u8] = include_bytes!("../../resources/tray-icon.png");
 
 struct TrayIcon {
     events: UnboundedSender<StatusItemEvent>,
-    icon: Icon,
+    /// `None` if the icon can be found by its name. Plasma ignores the name if
+    /// there is a pixmap.
+    fallback: Option<Icon>,
 }
 
 impl TrayIcon {
@@ -35,8 +43,15 @@ impl Tray for TrayIcon {
         "Lan Mouse".into()
     }
 
+    fn icon_name(&self) -> String {
+        match self.fallback {
+            Some(_) => String::new(),
+            None => icon_name(),
+        }
+    }
+
     fn icon_pixmap(&self) -> Vec<Icon> {
-        vec![self.icon.clone()]
+        self.fallback.iter().cloned().collect()
     }
 
     fn tool_tip(&self) -> ToolTip {
@@ -74,12 +89,34 @@ pub fn setup() -> Result<UnboundedReceiver<StatusItemEvent>, ksni::Error> {
     let (events, receiver) = unbounded();
     let handle = TrayIcon {
         events,
-        icon: decode_icon(),
+        fallback: (!is_installed(icon_dirs())).then(decode_icon),
     }
     .spawn()?;
     // the icon disappears once the handle is dropped
     let _ = HANDLE.set(handle);
     Ok(receiver)
+}
+
+/// Where the panel looks for icons.
+fn icon_dirs() -> Vec<PathBuf> {
+    let non_empty = |name| env::var_os(name).filter(|value| !value.is_empty());
+    let home = non_empty("XDG_DATA_HOME").map(PathBuf::from).or_else(|| {
+        let home = non_empty("HOME")?;
+        Some(PathBuf::from(home).join(".local/share"))
+    });
+    let dirs =
+        non_empty("XDG_DATA_DIRS").unwrap_or_else(|| OsString::from("/usr/local/share:/usr/share"));
+    // only this app sees the files inside of its AppImage
+    let app_image = non_empty("APPDIR").map(PathBuf::from);
+    home.into_iter()
+        .chain(env::split_paths(&dirs))
+        .filter(|dir| !app_image.as_ref().is_some_and(|app| dir.starts_with(app)))
+        .collect()
+}
+
+fn is_installed(dirs: Vec<PathBuf>) -> bool {
+    let file = format!("icons/hicolor/22x22/status/{}.svg", icon_name());
+    dirs.iter().any(|dir| dir.join(&file).is_file())
 }
 
 fn decode_icon() -> Icon {
@@ -101,15 +138,23 @@ fn decode_icon() -> Icon {
 
 #[cfg(test)]
 mod tests {
-    use super::decode_icon;
+    use super::{decode_icon, is_installed};
+    use std::path::Path;
 
     #[test]
     fn icon_is_argb() {
         let icon = decode_icon();
         assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
-        // transparent corner, white background inside
+        // transparent corner, opaque center
         assert_eq!(icon.data[0], 0);
-        let top_center = ((3 * icon.width + icon.width / 2) * 4) as usize;
-        assert_eq!(icon.data[top_center..][..4], [255; 4]);
+        let center = ((icon.height / 2 * icon.width + icon.width / 2) * 4) as usize;
+        assert_eq!(icon.data[center], 255);
+    }
+
+    #[test]
+    fn installed_icon_is_found() {
+        let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources");
+        assert!(is_installed(vec!["/nonexistent".into(), resources]));
+        assert!(!is_installed(vec!["/nonexistent".into()]));
     }
 }

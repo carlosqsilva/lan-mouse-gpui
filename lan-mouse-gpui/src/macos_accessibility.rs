@@ -10,6 +10,8 @@ use std::ptr;
 const SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
+const PRIVACY_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy";
+
 type CFTypeRef = *const c_void;
 
 // These return `Boolean`, which is not guaranteed to be a valid `bool`.
@@ -127,7 +129,16 @@ unsafe fn register_input_monitoring() {
 }
 
 pub fn open_settings() {
-    if let Err(e) = Command::new("/usr/bin/open").arg(SETTINGS_URL).spawn() {
+    open(SETTINGS_URL);
+}
+
+/// There is no known link to its Local Network section.
+pub fn open_privacy_settings() {
+    open(PRIVACY_URL);
+}
+
+fn open(url: &str) {
+    if let Err(e) = Command::new("/usr/bin/open").arg(url).spawn() {
         log::error!("could not open the System Settings: {e}");
     }
 }

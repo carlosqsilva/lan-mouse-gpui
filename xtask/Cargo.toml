@@ -13,4 +13,3 @@ release = false
 anyhow = "1.0"
 cargo_metadata = "0.23"
 clap = { version = "4.4.11", features = ["derive"] }
-resvg = { version = "0.51", default-features = false }

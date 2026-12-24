@@ -1,20 +1,23 @@
 //! Which devices may control this computer.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
-use gpui_kit::component::{
-    ActiveTheme, Sizable,
-    button::{Button, ButtonVariants},
-    clipboard::Clipboard,
-    input::{Input, InputEvent, InputState},
-};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use lan_mouse_ipc::{DEFAULT_PORT, FrontendRequest};
 
 use crate::{
     client_row::{parse_port, port_text},
-    daemon::Daemon,
+    controls::{
+        Button, Icon, IconButton, TextField, card, divider, field_error, heading, mono_font,
+        scroll_list, small_text,
+    },
+    daemon::{Daemon, PortError},
+    style::{PlatformStyle, style},
 };
+
+/// how long the button shows that the fingerprint was copied
+const COPIED_TIME: Duration = Duration::from_secs(2);
 
 /// Asks whether an unknown device may control this computer.
 ///
@@ -53,50 +56,59 @@ impl RequestCard {
 
 impl Render for RequestCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .id(SharedString::from(format!("request-{}", self.fingerprint)))
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap_3()
-            .p_3()
-            .border_1()
-            .border_color(theme.warning)
-            .rounded_md()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("A new device wants to control this computer"),
-            )
-            .child(div().text_sm().text_color(theme.muted_foreground).child(
-                "Allow it only if this matches the fingerprint shown in Lan Mouse on that device:",
-            ))
-            .child(fingerprint_text(&self.fingerprint, cx))
-            .child(Input::new(&self.name))
+        let style = style(cx);
+        let count = self.daemon.read(cx).requests.len();
+        card(&style)
+            .border_color(style.colors.accent)
+            .px(px(14.))
+            .py(px(12.))
+            .gap(px(8.))
+            .mb(px(14.))
             .child(
                 div()
                     .flex()
-                    .justify_end()
-                    .gap_2()
+                    .justify_between()
+                    .gap(px(8.))
                     .child(
-                        Button::new("ignore")
-                            .small()
-                            .label("Ignore")
+                        div()
+                            .font_weight(style.metrics.heading_weight)
+                            .child("A new device wants to control this computer"),
+                    )
+                    .children((count > 1).then(|| {
+                        div()
+                            .flex_none()
+                            .text_color(style.colors.text_secondary)
+                            .child(format!("1 of {count}"))
+                    })),
+            )
+            .child(small_text(&style).child(
+                "Allow it only if this matches the fingerprint shown in Lan Mouse on that device:",
+            ))
+            .child(fingerprint_text(&self.fingerprint, cx))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(TextField::new(&self.name, "Name of the new device")),
+                    )
+                    .child(
+                        Button::new("ignore", "Ignore")
                             .on_click(cx.listener(|this, _, _, cx| this.ignore(cx))),
                     )
                     .child(
-                        Button::new("allow")
+                        Button::new("allow", "Allow")
                             .primary()
-                            .small()
-                            .label("Allow")
                             .on_click(cx.listener(|this, _, _, cx| this.allow(cx))),
                     ),
             )
     }
 }
 
-/// The requests of all unknown devices.
+/// The requests of all unknown devices, of which only the oldest is shown.
 pub struct Requests {
     daemon: Entity<Daemon>,
     cards: BTreeMap<String, Entity<RequestCard>>,
@@ -131,13 +143,10 @@ impl Requests {
 }
 
 impl Render for Requests {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap_3()
-            .children(self.cards.values().cloned())
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let first = self.daemon.read(cx).requests.first();
+        let card = first.and_then(|fingerprint| self.cards.get(fingerprint));
+        div().flex().flex_col().flex_none().children(card.cloned())
     }
 }
 
@@ -149,6 +158,9 @@ pub struct AllowedDevices {
     port: Entity<InputState>,
     adding: bool,
     invalid: bool,
+    /// set for a short time after copying the fingerprint
+    copied: Option<Task<()>>,
+    scroll: ScrollHandle,
 }
 
 impl AllowedDevices {
@@ -161,10 +173,10 @@ impl AllowedDevices {
         .detach();
         let port = cx.new(|cx| InputState::new(window, cx).placeholder(DEFAULT_PORT.to_string()));
         // not on every change: each one would listen on an incomplete port
-        cx.subscribe_in(&port, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                this.commit_port(window, cx);
-            }
+        cx.subscribe_in(&port, window, |this, _, event, window, cx| match event {
+            InputEvent::Blur => this.commit_port(false, window, cx),
+            InputEvent::PressEnter { .. } => this.commit_port(true, window, cx),
+            _ => {}
         })
         .detach();
         let fingerprint = cx.new(|cx| {
@@ -184,33 +196,75 @@ impl AllowedDevices {
             port,
             adding: false,
             invalid: false,
+            copied: None,
+            scroll: Default::default(),
         };
-        this.refresh_port(window, cx);
+        // the window may have been closed since then
+        match this.daemon.read(cx).port_error.and_then(|error| error.port) {
+            Some(port) => this.set_port(port, window, cx),
+            None => this.refresh_port(window, cx),
+        }
         this
     }
 
-    /// Shows the port reported by the daemon, except while it is being edited.
-    fn refresh_port(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(port) = self.daemon.read(cx).port else {
-            return;
-        };
+    fn set_port(&mut self, port: u16, window: &mut Window, cx: &mut Context<Self>) {
         let text = port_text(port);
         self.port.update(cx, |input, cx| {
-            if !input.focus_handle(cx).is_focused(window) && input.value() != text {
+            if input.value() != text {
                 input.set_value(text, window, cx);
             }
         });
     }
 
-    fn commit_port(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match parse_port(&self.port.read(cx).value()) {
-            Some(port) => self.daemon.update(cx, |daemon, _| {
-                if daemon.port != Some(port) {
-                    daemon.request(FrontendRequest::ChangePort(port));
-                }
-            }),
-            None => self.refresh_port(window, cx),
+    /// Shows the port reported by the daemon, except while it is being edited.
+    fn refresh_port(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let daemon = self.daemon.read(cx);
+        let Some(port) = daemon.port else {
+            return;
+        };
+        // the error is about the text of the input
+        let rejected = daemon.port_error.is_some();
+        if !rejected && !self.port.focus_handle(cx).is_focused(window) {
+            self.set_port(port, window, cx);
         }
+    }
+
+    fn commit_port(&mut self, retry: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(port) = parse_port(&self.port.read(cx).value()) else {
+            return self.keep_port(window, cx);
+        };
+        let daemon = self.daemon.read(cx);
+        if daemon.port == Some(port) {
+            return self.keep_port(window, cx);
+        }
+        // don't fail again just because the input lost the focus
+        let failed = daemon.port_error.and_then(|error| error.port) == Some(port);
+        if !failed || retry {
+            self.daemon.update(cx, |daemon, _| daemon.change_port(port));
+        }
+    }
+
+    /// Goes back to the port that is in use.
+    fn keep_port(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.daemon.update(cx, |daemon, cx| {
+            daemon.port_error = None;
+            cx.notify();
+        });
+        if let Some(port) = self.daemon.read(cx).port {
+            self.set_port(port, window, cx);
+        }
+    }
+
+    fn copy_fingerprint(&mut self, fingerprint: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(fingerprint));
+        self.copied = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_TIME).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn set_adding(&mut self, adding: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -237,37 +291,36 @@ impl AllowedDevices {
         self.set_adding(false, window, cx);
     }
 
-    fn render_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(Input::new(&self.name))
-            .child(Input::new(&self.fingerprint))
-            .children(self.invalid.then(|| {
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child("A fingerprint has 64 digits from 0-9 and a-f.")
-            }))
+    fn render_form(&self, style: &PlatformStyle, cx: &mut Context<Self>) -> impl IntoElement {
+        let error = self.invalid.then(|| {
+            field_error(
+                "A fingerprint has 64 characters, 0 to 9 and a to f. \
+                 Copy it from Lan Mouse on the other device.",
+                cx,
+            )
+        });
+        card(style)
+            .p(px(12.))
+            .gap(px(8.))
+            .mb(px(14.))
+            .child(TextField::new(&self.name, "Name of the device"))
+            .child(
+                TextField::new(&self.fingerprint, "Fingerprint of the device").error(self.invalid),
+            )
+            .children(error)
             .child(
                 div()
                     .flex()
                     .justify_end()
-                    .gap_2()
+                    .gap(px(8.))
+                    .child(Button::new("cancel-allow", "Cancel").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.set_adding(false, window, cx);
+                        },
+                    )))
                     .child(
-                        Button::new("cancel-allow")
-                            .small()
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_adding(false, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("confirm-allow")
+                        Button::new("confirm-allow", "Allow Device")
                             .primary()
-                            .small()
-                            .label("Allow device")
                             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                     ),
             )
@@ -277,143 +330,180 @@ impl AllowedDevices {
         &self,
         fingerprint: &str,
         name: &str,
+        style: &PlatformStyle,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> AnyElement {
         let key = fingerprint.to_owned();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .p_3()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded_md()
+        let remove = Button::new(
+            SharedString::from(format!("remove-{fingerprint}")),
+            "Remove",
+        )
+        .icon(Icon::Trash)
+        .accessibility_label(format!("Remove {name}"))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let key = key.clone();
+            this.daemon.update(cx, |daemon, _| {
+                daemon.request(FrontendRequest::RemoveAuthorizedKey(key));
+            });
+        }));
+        info_row(style)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().child(name.to_owned()))
                     .child(
-                        div()
+                        small_text(style)
+                            .mt(px(1.))
+                            .text_size(px(11.5))
+                            .font_family(mono_font(cx))
                             .truncate()
-                            .text_xs()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_color(cx.theme().muted_foreground)
                             .child(fingerprint.to_owned()),
                     ),
             )
+            .child(remove)
+            .into_any_element()
+    }
+
+    /// The fingerprint and port that other devices need to know.
+    fn render_this_computer(
+        &self,
+        style: &PlatformStyle,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let daemon = self.daemon.read(cx);
+        let port = daemon.port;
+        let port_error = daemon.port_error;
+        let fingerprint = daemon.fingerprint.clone().map(|fingerprint| {
+            let (icon, label) = match self.copied.is_some() {
+                true => (Icon::Check, "Copied"),
+                false => (Icon::Copy, "Copy fingerprint"),
+            };
+            let text = fingerprint_text(&fingerprint, cx)
+                .mt(px(2.))
+                .text_color(style.colors.text_secondary);
+            let this = cx.weak_entity();
+            let copy = IconButton::new("copy-fingerprint", icon, label, move |_, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.copy_fingerprint(fingerprint.clone(), cx);
+                });
+            });
+            let text = div().flex_1().min_w_0().child("Fingerprint").child(text);
+            info_row(style).child(text).child(copy)
+        });
+        let error = port_error.zip(port).map(|(error, port)| {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(12.))
+                .px(px(12.))
+                .pb(style.metrics.row_padding + px(3.))
+                .child(field_error(port_error_text(error, port), cx).flex_1())
+                .child(
+                    Button::new("keep-port", format!("Keep {port}"))
+                        .on_click(cx.listener(|this, _, window, cx| this.keep_port(window, cx))),
+                )
+        });
+        let port = info_row(style)
             .child(
-                Button::new(SharedString::from(format!("remove-{fingerprint}")))
-                    .danger()
-                    .small()
-                    .label("Remove")
-                    .accessibility_label(format!("Remove {name}"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let key = key.clone();
-                        this.daemon.update(cx, |daemon, _| {
-                            daemon.request(FrontendRequest::RemoveAuthorizedKey(key));
-                        });
-                    })),
+                div().flex_1().min_w_0().child("Port").child(
+                    small_text(style)
+                        .mt(px(1.))
+                        .child("Other devices have to use the same one to connect."),
+                ),
             )
+            .child(div().w(px(84.)).child(
+                TextField::new(&self.port, "Port of this computer").error(port_error.is_some()),
+            ));
+        let line = fingerprint.is_some().then(|| divider(style));
+        card(style)
+            .children(fingerprint)
+            .children(line)
+            .child(port)
+            .children(error)
+    }
+
+    /// The parts of the page, of which only the list shrinks.
+    pub fn render_parts(&self, style: &PlatformStyle, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let authorized = &self.daemon.read(cx).authorized;
+        let mut devices: Vec<_> = authorized.clone().into_iter().collect();
+        devices.sort_by(|(fp1, name1), (fp2, name2)| (name1, fp1).cmp(&(name2, fp2)));
+        let add = (!self.adding).then(|| {
+            Button::new("allow-device", "Add fingerprint")
+                .icon(Icon::Plus)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.set_adding(true, window, cx);
+                }))
+        });
+        let form = self
+            .adding
+            .then(|| self.render_form(style, cx).into_any_element());
+        let list = match devices.len() {
+            0 if self.adding => None,
+            0 => Some(
+                card(style)
+                    .px(px(12.))
+                    .py(px(11.))
+                    .text_color(style.colors.text_secondary)
+                    .child("No devices yet. When a new one tries to connect, you are asked here."),
+            ),
+            _ => {
+                let rows: Vec<_> = devices
+                    .iter()
+                    .map(|(fingerprint, name)| self.render_device(fingerprint, name, style, cx))
+                    .collect();
+                let row_height = style.metrics.row_padding * 2. + px(36.);
+                Some(scroll_list(
+                    "allowed-devices",
+                    &self.scroll,
+                    rows,
+                    row_height,
+                    style,
+                ))
+            }
+        };
+        let mut parts = vec![
+            self.render_this_computer(style, cx).into_any_element(),
+            heading("Allowed to control this computer", add, style).into_any_element(),
+        ];
+        parts.extend(form);
+        parts.extend(list.map(|list| list.into_any_element()));
+        parts
     }
 }
 
-impl Render for AllowedDevices {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let daemon = self.daemon.read(cx);
-        let own_fingerprint = daemon.fingerprint.clone();
-        let port_error = daemon.port_error.clone();
-        let mut devices: Vec<_> = daemon.authorized.clone().into_iter().collect();
-        devices.sort_by(|(fp1, name1), (fp2, name2)| (name1, fp1).cmp(&(name2, fp2)));
-        let muted = cx.theme().muted_foreground;
-        let hint = |text: &'static str| div().text_sm().text_color(muted).child(text);
-        let heading = |text: &'static str| div().font_weight(FontWeight::SEMIBOLD).child(text);
+/// Text on the left and a control on the right.
+fn info_row(style: &PlatformStyle) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(12.))
+        .px(px(12.))
+        .py(style.metrics.row_padding)
+}
 
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(heading("Allowed to control this computer"))
-                    .children((!self.adding).then(|| {
-                        Button::new("allow-device")
-                            .small()
-                            .label("Add fingerprint")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_adding(true, window, cx);
-                            }))
-                    })),
-            )
-            .children(self.adding.then(|| self.render_form(cx)))
-            .children((devices.is_empty() && !self.adding).then(|| {
-                hint("No devices yet. When a new one tries to connect, you are asked here.")
-            }))
-            .children(
-                devices
-                    .iter()
-                    .map(|(fingerprint, name)| self.render_device(fingerprint, name, cx))
-                    .collect::<Vec<_>>(),
-            )
-            .children(own_fingerprint.map(|fingerprint| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .pt_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(heading("Fingerprint of this computer"))
-                            .child(
-                                Clipboard::new("copy-fingerprint")
-                                    .value(fingerprint.clone())
-                                    .accessibility_label("Copy fingerprint"),
-                            ),
-                    )
-                    .child(fingerprint_text(&fingerprint, cx))
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .pt_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(heading("Port of this computer"))
-                            .child(hint("Other devices have to use the same one to connect.")),
-                    )
-                    .child(
-                        div()
-                            .w(px(96.))
-                            .child(Input::new(&self.port).aria_label("Port of this computer")),
-                    ),
-            )
-            .children(port_error.map(|error| {
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(format!("Could not change the port: {error}"))
-            }))
-    }
+fn port_error_text(error: PortError, current: u16) -> String {
+    let reason = match error {
+        PortError {
+            port: Some(port),
+            in_use: true,
+        } => format!("Another app is using port {port}."),
+        PortError {
+            port: Some(port), ..
+        } => format!("Port {port} couldn’t be used."),
+        PortError { port: None, .. } => "This port couldn’t be used.".into(),
+    };
+    format!("{reason} Enter a different one. Lan Mouse still uses port {current}.")
 }
 
 /// Two lines of equal length, to make comparing easier.
 fn fingerprint_text(fingerprint: &str, cx: &App) -> Div {
     let bytes: Vec<_> = fingerprint.split(':').collect();
     div()
-        .text_sm()
-        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .font_family(mono_font(cx))
         .children(bytes.chunks(16).map(|line| div().child(line.join(":"))))
 }
 
@@ -441,7 +531,19 @@ fn parse_fingerprint(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     // not a glob: `gpui_kit::test` would replace the standard `#[test]`
-    use super::parse_fingerprint;
+    use super::{PortError, parse_fingerprint, port_error_text};
+
+    #[test]
+    fn port_errors_name_a_cause_only_if_it_is_known() {
+        let text = |port, in_use| port_error_text(PortError { port, in_use }, 4242);
+        assert_eq!(
+            text(Some(4300), true),
+            "Another app is using port 4300. Enter a different one. \
+             Lan Mouse still uses port 4242."
+        );
+        assert!(text(Some(80), false).starts_with("Port 80 couldn’t be used."));
+        assert!(!text(None, true).contains("Another app"));
+    }
 
     #[test]
     fn fingerprints_are_normalized() {

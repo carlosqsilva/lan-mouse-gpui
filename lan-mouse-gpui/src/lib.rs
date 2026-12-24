@@ -5,16 +5,21 @@
 mod access;
 mod arrangement;
 mod client_row;
+mod controls;
 mod daemon;
 #[cfg(target_os = "macos")]
 mod macos_accessibility;
+#[cfg(target_os = "macos")]
+mod macos_colors;
 #[cfg(target_os = "macos")]
 // some functions are only used by the self-test
 #[cfg_attr(not(feature = "driver"), allow(dead_code))]
 mod macos_status_item;
 mod main_view;
+mod problems;
 #[cfg(target_os = "linux")]
 mod single_instance;
+mod style;
 #[cfg(target_os = "linux")]
 mod tray;
 #[cfg(target_os = "linux")]
@@ -29,7 +34,7 @@ use daemon::{Daemon, NewRequest};
 use main_view::MainView;
 
 /// Must match the desktop file name for KDE to find the icon on Wayland.
-const APP_ID: &str = "de.feschber.LanMouse";
+const APP_ID: &str = "carlosqsilva.LanMouse";
 
 #[derive(Default)]
 enum MainWindow {
@@ -65,12 +70,19 @@ fn show_main_window(cx: &mut App) {
     }
 
     cx.set_global(MainWindow::Opening);
+    let metrics = style::style(cx).metrics;
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(560.), px(720.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, metrics.window, cx)),
+        window_min_size: Some(metrics.min_window),
         titlebar: Some(TitlebarOptions {
             title: Some("Lan Mouse".into()),
-            ..Default::default()
+            // the tabs take the place of the title on macOS, see `MainView`
+            appears_transparent: cfg!(target_os = "macos"),
+            traffic_light_position: Some(point(px(18.), px(18.))),
         }),
+        app_owns_titlebar_drag: true,
+        // otherwise a compositor may leave drawing the title bar to the app
+        window_decorations: Some(WindowDecorations::Server),
         app_id: Some(APP_ID.into()),
         ..Default::default()
     };
@@ -255,6 +267,7 @@ pub fn run(mut service: impl Service) -> io::Result<()> {
     app.on_reopen(show_main_window);
     app.run(move |cx| {
         init(cx);
+        style::init(cx);
         Daemon::init(service, cx);
         cx.on_app_quit(|cx| {
             Daemon::global(cx).update(cx, |daemon, _| daemon.stop_service());
