@@ -317,9 +317,7 @@ impl Emulation for LibeiEmulation {
             absolute.pointer.motion_absolute(x as f32, y as f32);
             absolute.device.frame(self.conn.serial(), now);
         }
-        self.context
-            .flush()
-            .map_err(|e| io::Error::new(e.kind(), e))?;
+        flush_or_retry_later(&self.context, &self.retry_flush)?;
         Ok(())
     }
 
