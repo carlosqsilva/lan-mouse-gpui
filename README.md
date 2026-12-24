@@ -107,8 +107,8 @@ along an entire side instead, choose its `Position` or click `Use whole side` in
 known once it was connected. The same goes for the name in
 parentheses, which is the one you gave the device when allowing it to control this computer.
 
-Arranging them on one computer is enough: if the other one has this computer in its list too and allows it to connect,
-it is updated to match.
+Arranging them on one computer is enough: all others are updated to match, if they have each other in their lists and
+allow each other to connect. Computers that don't touch each other get the closest free place.
 
 KDE asks whether Lan Mouse may capture input when it starts. To be asked only once, tick
 `Allow the application to do this without asking next time` before clicking `Allow`.
@@ -226,9 +226,9 @@ Multiple clients can be active on the same side if their `range`s don't overlap.
 mapped to its range. A range can extend past 0 and 1, e.g. `[-0.2, 1.1]`, for a client that is larger than the side
 next to it. The range can also be changed with `lan-mouse cli set-range <id> <start> <end>`.
 
-If two devices have each other as a client, moving one of them also updates the other one, see
-[Keeping the arrangement in sync](DOC.md#keeping-the-arrangement-in-sync). `placed_at` is saved to know which change is
-the latest. Changes to the config file itself are not sent to other devices.
+If devices have each other as clients, moving one of them also updates all others, see
+[Keeping the arrangement in sync](DOC.md#keeping-the-arrangement-in-sync). `placed_at` and `arranged_at` are saved to
+know which change is the latest, `bounds` is where a device really is if it doesn't touch this one. Changes to the config file itself are not sent to other devices.
 
 Lan Mouse also saves the screen sizes of each client as `displays` and its `fingerprint`, to show it and the name given
 to that fingerprint while it is not connected. Only a device with this fingerprint is connected to.

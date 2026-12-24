@@ -1,6 +1,8 @@
 use input_event::{
     Event as InputEvent, KeyboardEvent, PointerEvent,
-    geometry::{Display as DisplayGeometry, EdgeRange, InvalidEdgeRange, round_fraction},
+    geometry::{
+        Display as DisplayGeometry, EdgeRange, InvalidBounds, InvalidEdgeRange, round_fraction,
+    },
 };
 use num_enum::{IntoPrimitive, TryFromPrimitive, TryFromPrimitiveError};
 use pastey::paste;
@@ -9,6 +11,9 @@ use std::{
     mem::size_of,
 };
 use thiserror::Error;
+
+mod layout;
+pub use layout::{Layout, LayoutDevice, LayoutParts, LayoutPlace, MAX_LAYOUT_DEVICES};
 
 /// defines the maximum size an encoded event can take up
 /// this is currently the pointer motion event
@@ -33,6 +38,15 @@ pub enum ProtocolError {
     /// a range must include a part of the side
     #[error(transparent)]
     InvalidRange(#[from] InvalidEdgeRange),
+    /// a device must cover an area
+    #[error(transparent)]
+    InvalidBounds(#[from] InvalidBounds),
+    /// a layout has too many devices or ends too early
+    #[error("invalid layout of {devices} devices with {len} bytes")]
+    InvalidLayout { devices: u8, len: usize },
+    /// index is out of range
+    #[error("invalid part {index} of {count}")]
+    InvalidPart { index: u8, count: u8 },
     /// placement result does not exist
     #[error("invalid placement result: `{0}`")]
     InvalidPlacementResult(#[from] TryFromPrimitiveError<PlacementResult>),
@@ -46,7 +60,7 @@ pub enum ProtocolError {
 }
 
 /// Position of a client
-#[derive(Clone, Copy, Debug, TryFromPrimitive, IntoPrimitive)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, TryFromPrimitive, IntoPrimitive)]
 #[repr(u8)]
 pub enum Position {
     Left,
@@ -55,7 +69,7 @@ pub enum Position {
     Bottom,
 }
 
-/// Response to a [`ProtoEvent::Placement`]
+/// Response to a [`ProtoEvent::Placement`] or a [`Layout`]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, TryFromPrimitive, IntoPrimitive)]
 #[repr(u8)]
 pub enum PlacementResult {
@@ -134,7 +148,21 @@ pub enum ProtoEvent {
     },
     /// Response to [`ProtoEvent::Placement`] with the same time.
     PlacementAck { time: u64, result: PlacementResult },
+    /// One of the `count` parts of a [`Layout`], as it exceeds [`MAX_EVENT_SIZE`].
+    /// Parts with the same id belong together, see [`LayoutParts`].
+    Layout {
+        id: u32,
+        index: u8,
+        count: u8,
+        data: [u8; LAYOUT_PART_SIZE],
+    },
+    /// Response to a [`Layout`] with the same time.
+    LayoutAck { time: u64, result: PlacementResult },
 }
+
+/// bytes of a layout that fit in one event
+const LAYOUT_PART_SIZE: usize =
+    MAX_EVENT_SIZE - size_of::<u8>() - size_of::<u32>() - 2 * size_of::<u8>();
 
 impl Display for ProtoEvent {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
@@ -168,6 +196,10 @@ impl Display for ProtoEvent {
             ProtoEvent::PlacementAck { time, result } => {
                 write!(f, "PlacementAck({time}, {result:?})")
             }
+            ProtoEvent::Layout {
+                id, index, count, ..
+            } => write!(f, "Layout({id}, {index}/{count})"),
+            ProtoEvent::LayoutAck { time, result } => write!(f, "LayoutAck({time}, {result:?})"),
         }
     }
 }
@@ -192,6 +224,8 @@ pub enum EventType {
     Display,
     Placement,
     PlacementAck,
+    Layout,
+    LayoutAck,
 }
 
 impl ProtoEvent {
@@ -220,6 +254,8 @@ impl ProtoEvent {
             ProtoEvent::Display { .. } => EventType::Display,
             ProtoEvent::Placement { .. } => EventType::Placement,
             ProtoEvent::PlacementAck { .. } => EventType::PlacementAck,
+            ProtoEvent::Layout { .. } => EventType::Layout,
+            ProtoEvent::LayoutAck { .. } => EventType::LayoutAck,
         }
     }
 }
@@ -326,6 +362,26 @@ impl TryFrom<[u8; MAX_EVENT_SIZE]> for ProtoEvent {
                 time: decode_u64(&mut buf)?,
                 result: decode_u8(&mut buf)?.try_into()?,
             }),
+            EventType::Layout => {
+                let id = decode_u32(&mut buf)?;
+                let index = decode_u8(&mut buf)?;
+                let count = decode_u8(&mut buf)?;
+                if index >= count {
+                    return Err(ProtocolError::InvalidPart { index, count });
+                }
+                let mut data = [0; LAYOUT_PART_SIZE];
+                data.copy_from_slice(buf);
+                Ok(Self::Layout {
+                    id,
+                    index,
+                    count,
+                    data,
+                })
+            }
+            EventType::LayoutAck => Ok(Self::LayoutAck {
+                time: decode_u64(&mut buf)?,
+                result: decode_u8(&mut buf)?.try_into()?,
+            }),
         }
     }
 }
@@ -418,9 +474,23 @@ impl From<ProtoEvent> for ([u8; MAX_EVENT_SIZE], usize) {
                     encode_f32(buf, len, range.end() as f32);
                     encode_u64(buf, len, time);
                 }
-                ProtoEvent::PlacementAck { time, result } => {
+                ProtoEvent::PlacementAck { time, result }
+                | ProtoEvent::LayoutAck { time, result } => {
                     encode_u64(buf, len, time);
                     encode_u8(buf, len, result as u8);
+                }
+                ProtoEvent::Layout {
+                    id,
+                    index,
+                    count,
+                    data,
+                } => {
+                    encode_u32(buf, len, id);
+                    encode_u8(buf, len, index);
+                    encode_u8(buf, len, count);
+                    for b in data {
+                        encode_u8(buf, len, b);
+                    }
                 }
             }
         }
@@ -644,6 +714,22 @@ mod tests {
                     result: PlacementResult::Applied,
                 },
                 16,
+            ),
+            (
+                ProtoEvent::Layout {
+                    id: 0,
+                    index: 0,
+                    count: 1,
+                    data: Default::default(),
+                },
+                17,
+            ),
+            (
+                ProtoEvent::LayoutAck {
+                    time: 0,
+                    result: PlacementResult::Applied,
+                },
+                18,
             ),
         ] {
             assert_eq!(encode(event).0[0], id, "{event}");

@@ -101,31 +101,51 @@ messages, or doesn't know its display geometry, the cursor continues from where 
 last on the entered device and returns to where it had left.
 
 ## Keeping the arrangement in sync
-The arrangement of the controlling device decides where the cursor crosses. If two devices
-can control each other, both arrangements should match, so a change is also sent to the
-device that was moved.
+The arrangement of the controlling device decides where the cursor crosses. If devices
+can control each other, their arrangements should match, so a change on one of them is sent
+to all others. The changed device calculates the arrangement from the view of each other
+device (`src/layout.rs`), so that they get it completely and all at once. Applying the
+changes one by one could move a device to where another one still is.
 
 | Message                               | Sent by         | When                                      |
 |---------------------------------------|-----------------|-------------------------------------------|
-| `Placement(side, start, end, time)`   | changed device  | after a change, repeated until answered   |
+| `Layout(id, index, count, ..)`        | changed device  | after a change, repeated until answered   |
+| `LayoutAck(time, result)`             | receiver        | as response to a complete layout          |
+| `Placement(side, start, end, time)`   | changed device  | if there is no answer to the layout       |
 | `PlacementAck(time, result)`          | receiver        | as response to `Placement`                |
 
-`side` and the range are from the view of the receiver: the side is the opposite one, and if a
-client occupies `[a, b]` of a side, the device occupies `[-a / (b - a), (1 - a) / (b - a)]` of
-the side of that client. This doesn't depend on the size of the displays.
+A layout doesn't fit in one message. Its parts are put together by the receiver, those with
+the same `id` belong together. It contains the time of the change, the place of the sender and
+the places of the other active clients of the sender. As their addresses can differ, these are
+identified by the first 16 bytes of their fingerprints (`lan-mouse-proto/src/layout.rs`).
 
-- The latest change is used. Its time is saved as `placed_at` and is always later than all times
-  known to the device, so the clocks only matter if both were changed without a connection.
-  Clients that were never moved have no time and are not sent.
-- `Placement` is only accepted on incoming connections, as these check the fingerprint of the
+All places are from the view of the receiver. A place consists of
+- the side and the range, where the cursor crosses. If a client occupies `[a, b]` of a side, the
+  device occupies `[-a / (b - a), (1 - a) / (b - a)]` of the opposite side of that client. This
+  doesn't depend on the size of the displays.
+- the bounds, where the device really is. The receiver is the square from (0, 0) to (1, 1).
+
+Both differ if two devices don't touch each other, e.g. those at the left and the right of a
+third one. The cursor still has to cross somewhere, so they get the closest free place on each
+other. The bounds are saved, as this place can't be used to calculate the view of others.
+
+- The latest change is used. Its time is saved as `placed_at` for the moved client and as
+  `arranged_at` for all of them. It is always later than all times known to the device, so the
+  clocks only matter if several devices were changed without a connection.
+- A device that receives an outdated layout sends back its own.
+- Nothing is sent before the first change, i.e. clients that were never moved are not affected.
+- Both messages are only accepted on incoming connections, as these check the fingerprint of the
   sender. The sender has to be a client of the receiver, which is found by its IP address.
-- If another active client is at that place, the receiver keeps its arrangement and tells the
-  sender with the result `Kept`. No client is deactivated.
-- While the receiver controls the sender, the window shows the change immediately, but the client
-  is only captured at another side after leaving it, as changing that would release the cursor.
-- A change opens a connection. If that fails, it is sent once there is a connection, at the latest
-  when the client connects to this device.
-- Versions without these messages skip them. `Placement` is sent at most five times per connection.
+- Clients of the receiver that the sender doesn't have stay where they are. If one of them is in
+  the way, the receiver keeps its entire arrangement and tells the sender with the result `Kept`.
+  No client is deactivated.
+- While the receiver controls a moved device, the window shows the change immediately, but the
+  client is only captured at another side after leaving it, as changing that would release the cursor.
+- A change opens a connection to all active clients. If that fails, it is sent once there is a
+  connection, at the latest when the client connects to this device.
+- Versions without these messages skip them. A layout is sent at most four times per connection,
+  and only to clients that sent `Hello`, as v0.11.0 disconnects on unknown messages. After that,
+  `Placement` is sent at most five times. It only contains the place of the changed device.
 
 ## Device State - Active and Inactive
 To solve this problem, each device can be in exactly two states:

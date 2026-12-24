@@ -16,7 +16,7 @@ use std::{
 
 use input_event::geometry;
 pub use input_event::geometry::{
-    Display as DisplayGeometry, EdgeRange, InvalidEdgeRange, PRECISION, round_fraction,
+    Bounds, Display as DisplayGeometry, EdgeRange, InvalidEdgeRange, PRECISION, round_fraction,
 };
 use serde::{Deserialize, Serialize};
 
@@ -163,6 +163,14 @@ pub struct ClientConfig {
     /// The latest change is used on both devices.
     #[serde(default)]
     pub placed_at: u64,
+    /// Time of the last arrangement of all devices that included it, in
+    /// milliseconds. 0 if there was none.
+    #[serde(default)]
+    pub arranged_at: u64,
+    /// Where it really is, if that was calculated by another device.
+    /// `None` if it is next to this device, at `range`.
+    #[serde(default)]
+    pub bounds: Option<Bounds>,
     /// enter hook
     pub cmd: Option<String>,
     /// leave hook
@@ -178,6 +186,8 @@ impl Default for ClientConfig {
             pos: Default::default(),
             range: Default::default(),
             placed_at: 0,
+            arranged_at: 0,
+            bounds: None,
             cmd: None,
             leave_cmd: None,
         }

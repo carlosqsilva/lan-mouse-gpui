@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
     rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
@@ -13,7 +13,7 @@ use lan_mouse_ipc::{
     ClientConfig, ClientHandle, ClientState, DisplayGeometry, EdgeRange, PlacementReply, Position,
 };
 
-use crate::config::ConfigClient;
+use crate::{config::ConfigClient, layout};
 
 #[derive(Clone, Default)]
 pub struct ClientManager {
@@ -22,6 +22,11 @@ pub struct ClientManager {
     /// Latest time of any placement, including those of other devices. Later
     /// changes get a later time, even if the clock of this device is slow.
     latest_placement: Rc<Cell<u64>>,
+    /// displays of this device, empty until they are known
+    displays: Rc<RefCell<Vec<DisplayGeometry>>>,
+    /// Time of the arrangement that each client answered. Not saved, as it
+    /// doesn't matter if a client gets the same one again.
+    answered: Rc<RefCell<HashMap<ClientHandle, u64>>>,
 }
 
 /// Far in the future, but can be saved as a (signed) integer and incremented.
@@ -34,6 +39,40 @@ pub(crate) struct Placement {
     pub(crate) range: EdgeRange,
     /// see [`ClientConfig::placed_at`]
     pub(crate) time: u64,
+}
+
+/// An arrangement of all devices, from the view of the receiving one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Arrangement {
+    /// see [`ClientConfig::arranged_at`]
+    pub(crate) time: u64,
+    /// the device that was arranged
+    pub(crate) sender: layout::Place,
+    /// the others, by their fingerprint
+    pub(crate) others: Vec<(FingerprintId, layout::Place)>,
+}
+
+/// first bytes of a fingerprint
+pub(crate) type FingerprintId = [u8; 16];
+
+fn fingerprint_id(fingerprint: &str) -> Option<FingerprintId> {
+    let mut id = FingerprintId::default();
+    let mut bytes = fingerprint.split(':');
+    for byte in &mut id {
+        *byte = u8::from_str_radix(bytes.next()?, 16).ok()?;
+    }
+    Some(id)
+}
+
+/// what happened to an arrangement sent by a client
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ArrangementResult {
+    /// it was applied, these clients have to be captured at another place
+    Applied(Vec<ClientHandle>),
+    /// the one of this device is at least as new
+    Outdated,
+    /// these clients are not part of it and in the way
+    Kept(Vec<ClientHandle>),
 }
 
 /// clients whose connection state changed since the last [`ClientManager::changed`]
@@ -61,6 +100,8 @@ impl ClientManager {
             pos: config_client.pos,
             range: config_client.range,
             placed_at: config_client.placed_at,
+            arranged_at: config_client.arranged_at,
+            bounds: config_client.bounds,
             cmd: config_client.enter_hook,
             leave_cmd: config_client.leave_hook,
         };
@@ -194,6 +235,8 @@ impl ClientManager {
 
     /// remove a client from the list
     pub fn remove_client(&self, client: ClientHandle) -> Option<(ClientConfig, ClientState)> {
+        // the handle may be used again
+        self.answered.borrow_mut().remove(&client);
         // remove id from occupied ids
         self.clients.borrow_mut().try_remove(client as usize)
     }
@@ -300,7 +343,10 @@ impl ClientManager {
         if self.get_pos(handle) == Some((pos, range)) {
             return false;
         }
-        let latest = self.latest_placement.get().max(self.placed_at(handle));
+        let latest = self
+            .latest_placement
+            .get()
+            .max(self.latest_time(|_, _| true));
         let time = now.max(latest + 1).min(MAX_PLACEMENT_TIME);
         self.latest_placement.set(time);
         // still has to be sent
@@ -309,13 +355,18 @@ impl ClientManager {
 
     /// Whether a placement sent by the client is newer than the one of this device.
     pub(crate) fn is_newer_placement(&self, handle: ClientHandle, time: u64) -> bool {
+        self.is_valid_time(handle, time) && time > self.placed_at(handle)
+    }
+
+    /// Changes of this device get a later time from now on.
+    fn is_valid_time(&self, handle: ClientHandle, time: u64) -> bool {
         if time > MAX_PLACEMENT_TIME {
             log::warn!("client {handle}: ignoring placement with invalid time {time}");
             return false;
         }
         self.latest_placement
             .set(self.latest_placement.get().max(time));
-        time > self.placed_at(handle)
+        true
     }
 
     /// Like [`Self::set_placement`], for a placement sent by the client.
@@ -362,6 +413,216 @@ impl ClientManager {
         }
     }
 
+    pub(crate) fn set_local_displays(&self, displays: Vec<DisplayGeometry>) {
+        self.displays.replace(displays);
+    }
+
+    /// Must be called after a client was moved or activated. If it was moved, the
+    /// arrangement of this device becomes the latest one for all active clients.
+    pub(crate) fn share_arrangement(&self) {
+        let time = self.latest_time(|_, s| s.active);
+        for (_, (c, _)) in self
+            .clients
+            .borrow_mut()
+            .iter_mut()
+            .filter(|(_, (_, s))| s.active)
+        {
+            c.arranged_at = time;
+        }
+    }
+
+    /// Time of the last arrangement that was shared or received, 0 if there was
+    /// none. Placements of versions that didn't share it don't count, as they
+    /// may not match those of other devices.
+    fn arranged_at(&self) -> u64 {
+        self.clients
+            .borrow()
+            .iter()
+            .filter(|(_, (_, s))| s.active)
+            .map(|(_, (c, _))| c.arranged_at)
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// time of the last change of the given clients, 0 if there was none
+    fn latest_time(&self, filter: impl Fn(&ClientConfig, &ClientState) -> bool) -> u64 {
+        self.clients
+            .borrow()
+            .iter()
+            .filter(|(_, (c, s))| filter(c, s))
+            .map(|(_, (c, _))| c.placed_at.max(c.arranged_at))
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// Time of the arrangement that a client doesn't know yet.
+    pub(crate) fn unsent_arrangement_time(&self, handle: ClientHandle) -> Option<u64> {
+        // it can't be calculated without the displays
+        let known = !self.displays.borrow().is_empty();
+        let active = self.active_clients().contains(&handle);
+        let time = self.arranged_at();
+        let answered = self.answered.borrow().get(&handle) == Some(&time);
+        (known && active && time != 0 && !answered).then_some(time)
+    }
+
+    /// The arrangement from the view of the client at the given address, if it
+    /// doesn't know it yet.
+    pub(crate) fn unsent_arrangement(
+        &self,
+        handle: ClientHandle,
+        addr: SocketAddr,
+    ) -> Option<Arrangement> {
+        let time = self.unsent_arrangement_time(handle)?;
+        let clients = self.get_client_states();
+        let clients: Vec<_> = clients.iter().filter(|(_, _, s)| s.active).collect();
+        let index = clients.iter().position(|(h, ..)| *h == handle)?;
+        // the connection can be older than the client using this handle
+        if !clients[index].2.ips.contains(&addr.ip()) {
+            return None;
+        }
+        let places: Vec<_> = clients
+            .iter()
+            .map(|(_, c, s)| layout_client(c, s))
+            .collect();
+        let view = layout::view(&self.displays.borrow(), &places, index)?;
+        let others = view.others.into_iter();
+        Some(Arrangement {
+            time,
+            sender: view.local,
+            others: others
+                .filter_map(|(i, place)| {
+                    let id = clients[i].2.fingerprint.as_deref().and_then(fingerprint_id);
+                    Some((id?, place))
+                })
+                .collect(),
+        })
+    }
+
+    pub(crate) fn set_arrangement_reply(
+        &self,
+        handle: ClientHandle,
+        time: u64,
+        reply: PlacementReply,
+    ) {
+        // it may have been changed again in the meantime
+        if self.arranged_at() == time {
+            self.answered.borrow_mut().insert(handle, time);
+            // includes the place of this device
+            self.update_connection(handle, |s| s.placement_reply = Some(reply));
+        }
+    }
+
+    pub(crate) fn is_arranged_after(&self, time: u64) -> bool {
+        self.arranged_at() > time
+    }
+
+    /// The client has an older arrangement than this device.
+    pub(crate) fn resend_arrangement(&self, handle: ClientHandle) {
+        self.answered.borrow_mut().remove(&handle);
+    }
+
+    /// Applies an arrangement sent by a client, either completely or not at all.
+    pub(crate) fn apply_arrangement(
+        &self,
+        sender: ClientHandle,
+        arrangement: Arrangement,
+    ) -> ArrangementResult {
+        let Arrangement {
+            time,
+            sender: sender_place,
+            others,
+        } = arrangement;
+        if !self.is_valid_time(sender, time) {
+            return ArrangementResult::Outdated;
+        }
+
+        let mut clients = self.clients.borrow_mut();
+        let mut places = HashMap::from([(sender, sender_place)]);
+        for (id, place) in others {
+            let known = clients
+                .iter()
+                .map(|(k, (_, s))| (k as ClientHandle, s))
+                .filter(|(k, s)| {
+                    !places.contains_key(k)
+                        && s.fingerprint.as_deref().and_then(fingerprint_id) == Some(id)
+                })
+                .max_by_key(|(_, s)| s.active);
+            if let Some((handle, _)) = known {
+                places.insert(handle, place);
+            }
+        }
+
+        let times = || {
+            places
+                .keys()
+                .filter_map(|&k| clients.get(k as usize))
+                .map(|(c, _)| c.placed_at.max(c.arranged_at))
+        };
+        if times().any(|t| t > time) || times().all(|t| t == time) {
+            return ArrangementResult::Outdated;
+        }
+
+        let place_of = |k: usize, c: &ClientConfig| {
+            let place = places.get(&(k as ClientHandle));
+            place.map_or((c.pos, c.range), |place| (place.pos, place.range))
+        };
+        let in_the_way: Vec<_> = clients
+            .iter()
+            .filter(|(k, (c, s))| {
+                let (pos, range) = place_of(*k, c);
+                let is_included = places.contains_key(&(*k as ClientHandle));
+                s.active
+                    && clients.iter().any(|(other, (c, s))| {
+                        let (other_pos, other_range) = place_of(other, c);
+                        // if both are included, the arrangement is invalid
+                        let is_other_included = places.contains_key(&(other as ClientHandle));
+                        other != *k
+                            && s.active
+                            && is_other_included
+                            && (!is_included || other < *k)
+                            && other_pos == pos
+                            && other_range.overlaps(&range)
+                    })
+            })
+            .map(|(k, _)| k as ClientHandle)
+            .collect();
+        if !in_the_way.is_empty() {
+            return ArrangementResult::Kept(in_the_way);
+        }
+
+        let mut moved = vec![];
+        for (&handle, place) in &places {
+            let Some((c, s)) = clients.get_mut(handle as usize) else {
+                continue;
+            };
+            c.arranged_at = time;
+            c.bounds = Some(place.bounds);
+            // the other devices are told by the sender
+            s.placement_reply = Some(PlacementReply::Applied);
+            if (c.pos, c.range) != (place.pos, place.range) {
+                log::info!(
+                    "update placement {handle}: {}, {} -> {}, {}",
+                    c.pos,
+                    c.range,
+                    place.pos,
+                    place.range
+                );
+                c.placed_at = time;
+                (c.pos, c.range) = (place.pos, place.range);
+                if s.active {
+                    moved.push(handle);
+                }
+            }
+        }
+        moved.sort_unstable();
+        self.changes.handles.borrow_mut().extend(places.keys());
+        self.changes.notify.notify_one();
+        self.answered
+            .borrow_mut()
+            .extend(places.keys().map(|&handle| (handle, time)));
+        ArrangementResult::Applied(moved)
+    }
+
     fn placed_at(&self, handle: ClientHandle) -> u64 {
         self.clients
             .borrow()
@@ -382,6 +643,7 @@ impl ClientManager {
                 if (c.pos, c.range) == (pos, range) {
                     return false;
                 }
+                c.bounds = layout::moved(&self.displays.borrow(), layout_client(c, s), pos, range);
                 log::info!(
                     "update placement {handle}: {}, {} -> {pos}, {range}",
                     c.pos,
@@ -460,6 +722,14 @@ impl ClientManager {
 
     pub(crate) fn set_peer_commit(&self, handle: ClientHandle, commit: Option<[u8; 8]>) {
         self.update_connection(handle, |s| s.peer_commit = commit);
+    }
+
+    /// whether the client told its version, which v0.11.0 doesn't
+    pub(crate) fn has_peer_commit(&self, handle: ClientHandle) -> bool {
+        self.clients
+            .borrow()
+            .get(handle as usize)
+            .is_some_and(|(_, s)| s.peer_commit.is_some())
     }
 
     pub(crate) fn set_displays(&self, handle: ClientHandle, displays: Vec<DisplayGeometry>) {
@@ -544,6 +814,15 @@ impl ClientManager {
             .borrow()
             .get(handle as usize)
             .map(|(_, s)| s.ips.clone())
+    }
+}
+
+fn layout_client<'a>(config: &ClientConfig, state: &'a ClientState) -> layout::Client<'a> {
+    layout::Client {
+        pos: config.pos,
+        range: config.range,
+        bounds: config.bounds,
+        displays: &state.displays,
     }
 }
 
@@ -730,5 +1009,309 @@ mod tests {
         // may be another device
         clients.set_hostname(handle, Some("other".into()));
         assert_eq!(clients.fingerprint(handle), None);
+    }
+
+    /// Computers that all have each other as clients.
+    /// The second value is the time of the last change.
+    struct Devices(Vec<ClientManager>, Cell<u64>);
+
+    impl Devices {
+        fn ip(device: usize) -> IpAddr {
+            [10, 0, 0, device as u8].into()
+        }
+
+        fn fingerprint(device: usize) -> String {
+            vec![format!("{device:02X}"); 32].join(":")
+        }
+
+        fn new(sizes: &[(u32, u32)]) -> Self {
+            let displays = |device: usize| {
+                let (width, height) = sizes[device];
+                vec![DisplayGeometry {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                }]
+            };
+            let devices = 0..sizes.len();
+            let managers = devices.clone().map(|device| {
+                let clients = ClientManager::default();
+                clients.set_local_displays(displays(device));
+                for other in devices.clone().filter(|&other| other != device) {
+                    let handle = clients.add_client();
+                    clients.set_fix_ips(handle, vec![Self::ip(other)]);
+                    clients.set_fingerprint(handle, Self::fingerprint(other));
+                    clients.set_displays(handle, displays(other));
+                }
+                clients
+            });
+            Self(managers.collect(), Cell::new(1000))
+        }
+
+        fn handle(&self, device: usize, other: usize) -> ClientHandle {
+            let addr = (Self::ip(other), 4242).into();
+            self.0[device].find_client(addr).unwrap()
+        }
+
+        fn place(&self, device: usize, other: usize) -> (Position, EdgeRange) {
+            let handle = self.handle(device, other);
+            self.0[device].get_pos(handle).unwrap()
+        }
+
+        fn activate_all(&self) {
+            for clients in &self.0 {
+                for client in clients.registered_clients() {
+                    clients.activate_client(client);
+                }
+            }
+        }
+
+        /// moves `other` on the given device, without telling anyone
+        fn arrange(&self, device: usize, other: usize, pos: Position, range: EdgeRange) {
+            let handle = self.handle(device, other);
+            self.1.set(self.1.get() + 1);
+            self.0[device].set_placement_at(handle, pos, range, self.1.get());
+            self.0[device].activate_client(handle);
+            self.0[device].share_arrangement();
+        }
+
+        /// what a device would send to another one now
+        fn unsent(&self, from: usize, to: usize) -> Option<Arrangement> {
+            let addr = (Self::ip(to), 4242).into();
+            self.0[from].unsent_arrangement(self.handle(from, to), addr)
+        }
+
+        fn send(&self, from: usize, to: usize) -> Option<ArrangementResult> {
+            let arrangement = self.unsent(from, to)?;
+            let time = arrangement.time;
+            let result = self.0[to].apply_arrangement(self.handle(to, from), arrangement);
+            let handle = self.handle(from, to);
+            self.0[from].set_arrangement_reply(handle, time, PlacementReply::Applied);
+            Some(result)
+        }
+
+        /// Exchanges everything. No device must be at the place of another one.
+        fn sync(&self) {
+            let devices = || 0..self.0.len();
+            let pairs = || devices().flat_map(|a| devices().map(move |b| (a, b)));
+            for (from, to) in pairs().filter(|(a, b)| a != b) {
+                if let Some(ArrangementResult::Kept(clients)) = self.send(from, to) {
+                    panic!("{clients:?} are in the way on {to}");
+                }
+            }
+            for (a, b) in pairs().filter(|(a, b)| a != b) {
+                assert_eq!(self.unsent(a, b), None, "{a} still has to tell {b}");
+                assert!(self.0[a].overlapping(self.handle(a, b)).is_empty());
+            }
+        }
+    }
+
+    fn assert_matching(devices: &Devices, a: usize, b: usize) {
+        let ((pos_a, range_a), (pos_b, range_b)) = (devices.place(a, b), devices.place(b, a));
+        assert_eq!(pos_a, pos_b.opposite(), "{a} and {b}");
+        // the precision depends on how different the sizes are
+        let mirrored = range_b.mirrored();
+        let difference = |x: f64, y: f64| (x - y).abs();
+        assert!(
+            difference(range_a.start(), mirrored.start()) < 1e-3
+                && difference(range_a.end(), mirrored.end()) < 1e-3,
+            "{range_a} != {mirrored}"
+        );
+    }
+
+    const SIZES: [(u32, u32); 4] = [(1728, 1117), (1600, 1000), (2560, 1440), (1080, 1920)];
+
+    #[test]
+    fn all_devices_get_a_matching_arrangement() {
+        let devices = Devices::new(&SIZES[..3]);
+        for (device, other) in [(1, 0), (1, 2), (2, 0), (2, 1)] {
+            let handle = devices.handle(device, other);
+            devices.0[device].activate_client(handle);
+        }
+        devices.arrange(0, 1, Position::Bottom, range((0.325, 1.)));
+        devices.arrange(0, 2, Position::Right, EdgeRange::FULL);
+        devices.sync();
+        assert_eq!(devices.place(1, 0).0, Position::Top);
+        assert_eq!(devices.place(2, 0).0, Position::Left);
+        // the other two were not touched, but are next to each other now
+        assert_eq!(devices.place(1, 2).0, Position::Right);
+        // the entire left side belongs to the first device
+        assert_eq!(devices.place(2, 1).0, Position::Bottom);
+    }
+
+    #[test]
+    fn a_device_in_the_way_is_moved_as_well() {
+        let devices = Devices::new(&SIZES[..3]);
+        devices.arrange(0, 1, Position::Left, EdgeRange::FULL);
+        devices.arrange(0, 2, Position::Right, EdgeRange::FULL);
+        for (device, other) in [(1, 0), (1, 2), (2, 0), (2, 1)] {
+            // all at the left, so only one of them can be active
+            devices.0[device].activate_client(devices.handle(device, other));
+            let handle = devices.handle(device, other);
+            let pos = if other == 0 {
+                Position::Left
+            } else {
+                Position::Right
+            };
+            devices.0[device].set_placement_at(handle, pos, EdgeRange::FULL, 1);
+        }
+        // the first device has to be where the third one still is
+        assert_eq!(devices.place(1, 2), (Position::Right, EdgeRange::FULL));
+        devices.sync();
+        assert_eq!(devices.place(1, 0), (Position::Right, EdgeRange::FULL));
+        assert_ne!(devices.place(1, 2).0, Position::Right);
+    }
+
+    #[test]
+    fn a_change_at_one_end_does_not_affect_the_others() {
+        let devices = Devices::new(&[(1920, 1080); 3]);
+        devices.activate_all();
+        // 1 - 0 - 2, arranged in the middle
+        devices.arrange(0, 2, Position::Right, EdgeRange::FULL);
+        devices.sync();
+        // the last device only has a place around the one in the middle
+        assert_ne!(devices.place(1, 2).0, Position::Right);
+
+        // the device in the middle is a bit lower, for both of the others
+        devices.arrange(1, 0, Position::Right, range((0.1, 1.1)));
+        devices.sync();
+        assert_eq!(devices.place(0, 2), (Position::Right, range((-0.1, 0.9))));
+        devices.arrange(1, 0, Position::Right, EdgeRange::FULL);
+        devices.sync();
+        assert_eq!(devices.place(0, 2), (Position::Right, EdgeRange::FULL));
+        assert_eq!(devices.place(2, 0), (Position::Left, EdgeRange::FULL));
+    }
+
+    #[test]
+    fn all_devices_agree_after_any_change() {
+        // the same numbers each time
+        let mut seed = 1u64;
+        let mut random = |max: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % max
+        };
+        for count in [2, 3, 4] {
+            let devices = Devices::new(&SIZES[..count]);
+            devices.activate_all();
+            // a valid start
+            for (other, pos) in (1..count).zip([Position::Bottom, Position::Top, Position::Right]) {
+                devices.arrange(0, other, pos, EdgeRange::FULL);
+            }
+            devices.sync();
+
+            let mut changes = 0;
+            while changes < 300 {
+                let device = random(count);
+                let other = (device + 1 + random(count - 1)) % count;
+                let pos = [
+                    Position::Left,
+                    Position::Right,
+                    Position::Top,
+                    Position::Bottom,
+                ][random(4)];
+                let length = [0.5, 1., 1.7][random(3)];
+                let start = -length + 0.1 + (0.8 + length) * random(1000) as f64 / 1000.;
+                let range = range((start, start + length));
+                let handle = devices.handle(device, other);
+                // the window doesn't allow this
+                if !devices.0[device]
+                    .overlapping_at(handle, pos, range)
+                    .is_empty()
+                {
+                    continue;
+                }
+                devices.arrange(device, other, pos, range);
+                devices.sync();
+                // nothing else moved where the change was made
+                assert_eq!(devices.place(device, other), (pos, range));
+                assert_matching(&devices, device, other);
+                changes += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn a_device_that_was_offline_gets_the_latest_arrangement() {
+        let devices = Devices::new(&SIZES[..3]);
+        devices.activate_all();
+        devices.arrange(0, 1, Position::Left, EdgeRange::FULL);
+        devices.arrange(0, 2, Position::Right, EdgeRange::FULL);
+        devices.sync();
+
+        devices.arrange(0, 1, Position::Top, EdgeRange::FULL);
+        devices.send(0, 2);
+        // the second device was changed later, but only told the third one
+        devices.arrange(1, 0, Position::Left, range(HALF));
+        devices.send(1, 2);
+        // the third one knows that this is outdated
+        devices.0[0].resend_arrangement(devices.handle(0, 2));
+        let result = devices.send(0, 2);
+        assert_eq!(result, Some(ArrangementResult::Outdated));
+        let time = devices.0[0].arranged_at();
+        assert!(devices.0[2].is_arranged_after(time));
+        devices.0[2].resend_arrangement(devices.handle(2, 0));
+        devices.sync();
+        assert_eq!(devices.place(1, 0), (Position::Left, range(HALF)));
+        assert_matching(&devices, 0, 1);
+    }
+
+    #[test]
+    fn the_same_arrangement_changes_nothing() {
+        let devices = Devices::new(&SIZES[..2]);
+        devices.arrange(0, 1, Position::Right, range(HALF));
+        devices.0[1].activate_client(devices.handle(1, 0));
+        let arrangement = devices.unsent(0, 1).unwrap();
+        let apply = || devices.0[1].apply_arrangement(devices.handle(1, 0), arrangement.clone());
+        let handle = devices.handle(1, 0);
+        assert_eq!(apply(), ArrangementResult::Applied(vec![handle]));
+        assert_eq!(apply(), ArrangementResult::Outdated);
+        let invalid = Arrangement {
+            time: u64::MAX,
+            ..arrangement.clone()
+        };
+        let result = devices.0[1].apply_arrangement(handle, invalid);
+        assert_eq!(result, ArrangementResult::Outdated);
+    }
+
+    #[test]
+    fn devices_unknown_to_the_sender_stay_where_they_are() {
+        let devices = Devices::new(&SIZES[..3]);
+        for client in devices.0[1].registered_clients() {
+            devices.0[1].activate_client(client);
+        }
+        for (other, pos) in [(0, Position::Top), (2, Position::Right)] {
+            let handle = devices.handle(1, other);
+            devices.0[1].set_placement_at(handle, pos, EdgeRange::FULL, 1);
+        }
+
+        // the third device is not active on the first one, but where it would have to be
+        devices.arrange(0, 1, Position::Left, range(HALF));
+        let in_the_way = vec![devices.handle(1, 2)];
+        let result = devices.send(0, 1);
+        assert_eq!(result, Some(ArrangementResult::Kept(in_the_way)));
+        assert_eq!(devices.place(1, 0).0, Position::Top);
+
+        devices.arrange(0, 1, Position::Right, EdgeRange::FULL);
+        let moved = vec![devices.handle(1, 0)];
+        let result = devices.send(0, 1);
+        assert_eq!(result, Some(ArrangementResult::Applied(moved)));
+        assert_eq!(devices.place(1, 0), (Position::Left, EdgeRange::FULL));
+        assert_eq!(devices.place(1, 2), (Position::Right, EdgeRange::FULL));
+    }
+
+    #[test]
+    fn invalid_arrangements_are_not_applied() {
+        let devices = Devices::new(&SIZES[..3]);
+        devices.activate_all();
+        devices.arrange(0, 1, Position::Left, EdgeRange::FULL);
+        devices.arrange(0, 2, Position::Right, EdgeRange::FULL);
+        let mut arrangement = devices.unsent(0, 1).unwrap();
+        // two devices at the same place
+        arrangement.others[0].1 = arrangement.sender;
+        let result = devices.0[1].apply_arrangement(devices.handle(1, 0), arrangement);
+        assert!(matches!(result, ArrangementResult::Kept(_)));
     }
 }

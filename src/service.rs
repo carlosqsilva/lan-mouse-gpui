@@ -1,6 +1,6 @@
 use crate::{
     capture::{Capture, CaptureType, ICaptureEvent},
-    client::{ClientManager, Placement},
+    client::{Arrangement, ArrangementResult, ClientManager, Placement},
     config::{Config, ConfigClient},
     connect::LanMouseConnection,
     crypto,
@@ -255,6 +255,10 @@ impl Service {
         match request {
             FrontendRequest::Activate(handle, active) => {
                 self.set_client_active(handle, active);
+                // it may have been moved while it was inactive
+                if active {
+                    self.share_arrangement();
+                }
                 self.save_config();
             }
             FrontendRequest::AuthorizeKey(desc, fp) => {
@@ -343,6 +347,8 @@ impl Service {
                 pos: c.pos,
                 range: c.range,
                 placed_at: c.placed_at,
+                arranged_at: c.arranged_at,
+                bounds: c.bounds,
                 active: s.active,
                 enter_hook: c.cmd,
                 leave_hook: c.leave_cmd,
@@ -469,14 +475,61 @@ impl Service {
                 log::info!("{addr} moved this device: {result:?}");
                 self.emulation.reply_placement(addr, time, result);
             }
+            EmulationEvent::Arrangement { addr, arrangement } => {
+                let time = arrangement.time;
+                let result = self.handle_arrangement(addr, arrangement);
+                log::info!("{addr} arranged the devices: {result:?}");
+                self.emulation.reply_arrangement(addr, time, result);
+            }
         }
     }
 
     /// Sends a change that the device missed, as it is reachable now.
     fn send_placement(&mut self, addr: SocketAddr) {
         if let Some(handle) = self.client_manager.find_client(addr) {
-            if self.client_manager.has_unsent_placement(handle) {
+            if self.is_unsent(handle) {
                 self.capture.connect(handle);
+            }
+        }
+    }
+
+    /// whether the client doesn't know about a change of the arrangement
+    fn is_unsent(&self, handle: ClientHandle) -> bool {
+        self.client_manager.has_unsent_placement(handle)
+            || self
+                .client_manager
+                .unsent_arrangement_time(handle)
+                .is_some()
+    }
+
+    /// The devices were arranged on the given peer.
+    fn handle_arrangement(
+        &mut self,
+        addr: SocketAddr,
+        arrangement: Arrangement,
+    ) -> PlacementResult {
+        let Some(sender) = self.client_manager.find_client(addr) else {
+            return PlacementResult::Unknown;
+        };
+        let time = arrangement.time;
+        match self.client_manager.apply_arrangement(sender, arrangement) {
+            ArrangementResult::Applied(moved) => {
+                for &handle in &moved {
+                    self.placement_changed(handle, true);
+                }
+                self.save_config();
+                PlacementResult::Applied
+            }
+            ArrangementResult::Outdated => {
+                if self.client_manager.is_arranged_after(time) {
+                    self.client_manager.resend_arrangement(sender);
+                    self.send_placement(addr);
+                }
+                PlacementResult::Applied
+            }
+            ArrangementResult::Kept(in_the_way) => {
+                log::info!("keeping the arrangement, {in_the_way:?} are in the way");
+                PlacementResult::Kept
             }
         }
     }
@@ -499,6 +552,7 @@ impl Service {
         }
         let moved = self.client_manager.apply_placement(handle, placement);
         self.placement_changed(handle, moved);
+        self.share_arrangement();
         self.save_config();
         PlacementResult::Applied
     }
@@ -545,6 +599,7 @@ impl Service {
             ICaptureEvent::Displays(displays) => {
                 if self.displays != displays {
                     log::info!("displays: {displays:?}");
+                    self.client_manager.set_local_displays(displays.clone());
                     self.displays = displays;
                     self.notify_displays();
                 }
@@ -788,9 +843,19 @@ impl Service {
     fn update_placement(&mut self, handle: ClientHandle, pos: Position, range: EdgeRange) {
         let moved = self.client_manager.set_placement(handle, pos, range);
         self.placement_changed(handle, moved);
-        // the client is told as soon as there is a connection
+        self.share_arrangement();
         if self.client_manager.has_unsent_placement(handle) {
             self.capture.connect(handle);
+        }
+    }
+
+    /// Clients are told about changes as soon as there is a connection.
+    fn share_arrangement(&mut self) {
+        self.client_manager.share_arrangement();
+        for handle in self.client_manager.active_clients() {
+            if self.is_unsent(handle) {
+                self.capture.connect(handle);
+            }
         }
     }
 

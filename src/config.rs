@@ -17,7 +17,7 @@ use toml;
 use toml_edit::{self, DocumentMut};
 
 use lan_mouse_cli::CliArgs;
-use lan_mouse_ipc::{DEFAULT_PORT, DisplayGeometry, EdgeRange, Position};
+use lan_mouse_ipc::{Bounds, DEFAULT_PORT, DisplayGeometry, EdgeRange, Position};
 
 use input_event::scancode::{
     self,
@@ -74,6 +74,8 @@ struct TomlClient {
     position: Option<Position>,
     range: Option<EdgeRange>,
     placed_at: Option<u64>,
+    arranged_at: Option<u64>,
+    bounds: Option<Bounds>,
     activate_on_startup: Option<bool>,
     enter_hook: Option<String>,
     leave_hook: Option<String>,
@@ -234,6 +236,10 @@ pub struct ConfigClient {
     pub range: EdgeRange,
     /// see [`lan_mouse_ipc::ClientConfig::placed_at`]
     pub placed_at: u64,
+    /// see [`lan_mouse_ipc::ClientConfig::arranged_at`]
+    pub arranged_at: u64,
+    /// see [`lan_mouse_ipc::ClientConfig::bounds`]
+    pub bounds: Option<Bounds>,
     pub active: bool,
     pub enter_hook: Option<String>,
     pub leave_hook: Option<String>,
@@ -254,6 +260,8 @@ impl From<TomlClient> for ConfigClient {
         let pos = toml.position.unwrap_or_default();
         let range = toml.range.unwrap_or_default();
         let placed_at = toml.placed_at.unwrap_or_default();
+        let arranged_at = toml.arranged_at.unwrap_or_default();
+        let bounds = toml.bounds;
         let fingerprint = toml.fingerprint;
         let displays = toml.displays.unwrap_or_default();
         Self {
@@ -263,6 +271,8 @@ impl From<TomlClient> for ConfigClient {
             pos,
             range,
             placed_at,
+            arranged_at,
+            bounds,
             active,
             enter_hook,
             leave_hook,
@@ -288,6 +298,8 @@ impl From<ConfigClient> for TomlClient {
         let range = (!client.range.is_full()).then_some(client.range);
         let activate_on_startup = if client.active { Some(true) } else { None };
         let placed_at = (client.placed_at != 0).then_some(client.placed_at);
+        let arranged_at = (client.arranged_at != 0).then_some(client.arranged_at);
+        let bounds = client.bounds;
         let fingerprint = client.fingerprint;
         let displays = (!client.displays.is_empty()).then_some(client.displays);
         let enter_hook = client.enter_hook;
@@ -300,6 +312,8 @@ impl From<ConfigClient> for TomlClient {
             position,
             range,
             placed_at,
+            arranged_at,
+            bounds,
             activate_on_startup,
             enter_hook,
             leave_hook,
@@ -630,6 +644,8 @@ mod tests {
         };
         let mut known =
             client("range = [-0.25, 1.5]\nplaced_at = 1700000000000\nenter_hook = \"true\"");
+        known.arranged_at = 1800000000000;
+        known.bounds = Some([-0.5, 0., 0.5, 1.].try_into().unwrap());
         known.fingerprint = Some("aa:bb".into());
         known.displays = vec![display(0), display(1728)];
         let config = ConfigToml {

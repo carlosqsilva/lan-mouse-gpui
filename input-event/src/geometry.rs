@@ -168,6 +168,49 @@ impl From<EdgeRange> for (f64, f64) {
     }
 }
 
+/// Area covered by a device, in relation to another one: that one is the square
+/// from (0, 0) to (1, 1). Never empty.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "[f64; 4]", into = "[f64; 4]")]
+pub struct Bounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+// all values are finite
+impl Eq for Bounds {}
+
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+#[error("invalid bounds {0:?}, expected x, y, width > 0, height > 0")]
+pub struct InvalidBounds([f64; 4]);
+
+impl TryFrom<[f64; 4]> for Bounds {
+    type Error = InvalidBounds;
+
+    fn try_from(values: [f64; 4]) -> Result<Self, Self::Error> {
+        let [x, y, width, height] = values;
+        // also rejects NaN
+        if values.iter().all(|v| v.is_finite()) && width > 0. && height > 0. {
+            Ok(Self {
+                x,
+                y,
+                width,
+                height,
+            })
+        } else {
+            Err(InvalidBounds(values))
+        }
+    }
+}
+
+impl From<Bounds> for [f64; 4] {
+    fn from(bounds: Bounds) -> Self {
+        [bounds.x, bounds.y, bounds.width, bounds.height]
+    }
+}
+
 /// Distance to the outermost pixel when placing the cursor. On that pixel,
 /// KWin's barrier would be triggered by the next movement in any direction.
 const INSET: f64 = 1.;

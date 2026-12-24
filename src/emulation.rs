@@ -1,4 +1,6 @@
+use crate::client::Arrangement;
 use crate::config::local_commit;
+use crate::layout::Place;
 use crate::listen::{LanMouseListener, ListenEvent, ListenerCreationError};
 use futures::StreamExt;
 use input_emulation::{EmulationHandle, InputEmulation, InputEmulationError, WindowIdentifier};
@@ -6,7 +8,9 @@ use input_event::{
     Event,
     geometry::{self, Display, EdgePoint, EdgeRange},
 };
-use lan_mouse_proto::{MAX_DISPLAYS, PlacementResult, Position, ProtoEvent};
+use lan_mouse_proto::{
+    Layout, LayoutParts, LayoutPlace, MAX_DISPLAYS, PlacementResult, Position, ProtoEvent,
+};
 use local_channel::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::{
@@ -81,6 +85,12 @@ pub(crate) enum EmulationEvent {
         range: EdgeRange,
         time: u64,
     },
+    /// The devices were arranged on a peer that is allowed to control this one.
+    /// Must be answered with [`Emulation::reply_arrangement`].
+    Arrangement {
+        addr: SocketAddr,
+        arrangement: Arrangement,
+    },
 }
 
 enum EmulationRequest {
@@ -126,7 +136,14 @@ impl Emulation {
     }
 
     pub(crate) fn reply_placement(&self, addr: SocketAddr, time: u64, result: PlacementResult) {
-        let event = ProtoEvent::PlacementAck { time, result };
+        self.reply(addr, ProtoEvent::PlacementAck { time, result });
+    }
+
+    pub(crate) fn reply_arrangement(&self, addr: SocketAddr, time: u64, result: PlacementResult) {
+        self.reply(addr, ProtoEvent::LayoutAck { time, result });
+    }
+
+    fn reply(&self, addr: SocketAddr, event: ProtoEvent) {
         self.request_tx
             .send(EmulationRequest::Reply(addr, event))
             .expect("channel closed");
@@ -181,6 +198,7 @@ impl ListenTask {
         let mut interval = tokio::time::interval(Duration::from_secs(5));
         let mut last_response = HashMap::new();
         let mut rejected_connections = HashMap::new();
+        let mut layouts: HashMap<SocketAddr, LayoutParts> = HashMap::new();
         loop {
             select! {
                 e = self.listener.next() => {match e {
@@ -225,6 +243,14 @@ impl ListenTask {
                             ProtoEvent::Placement { pos, range, time } => {
                                 self.event_tx.send(EmulationEvent::Placement { addr, pos: to_ipc_pos(pos), range, time }).expect("channel closed");
                             }
+                            ProtoEvent::Layout { .. } => match layouts.entry(addr).or_default().insert(event) {
+                                Some(Ok(layout)) => {
+                                    let arrangement = to_arrangement(layout);
+                                    self.event_tx.send(EmulationEvent::Arrangement { addr, arrangement }).expect("channel closed");
+                                }
+                                Some(Err(e)) => log::warn!("ignoring arrangement of {addr}: {e}"),
+                                None => {}
+                            }
                             _ => {}
                         }
                     }
@@ -242,6 +268,7 @@ impl ListenTask {
                             }
                     }
                     Some(ListenEvent::Disconnected { addr }) => {
+                        layouts.remove(&addr);
                         // don't wait for the timeout below to release pressed keys
                         if last_response.remove(&addr).is_some() {
                             self.emulation_proxy.remove(addr);
@@ -534,6 +561,20 @@ impl EmulationTask {
                 },
             }
         }
+    }
+}
+
+fn to_arrangement(layout: Layout) -> Arrangement {
+    let to_place = |LayoutPlace { pos, range, bounds }| Place {
+        pos: to_ipc_pos(pos),
+        range,
+        bounds,
+    };
+    let others = layout.others.into_iter();
+    Arrangement {
+        time: layout.time,
+        sender: to_place(layout.sender),
+        others: others.map(|d| (d.id, to_place(d.place))).collect(),
     }
 }
 

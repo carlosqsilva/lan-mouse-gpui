@@ -1,11 +1,14 @@
-use crate::client::{ClientManager, Placement};
+use crate::client::{Arrangement, ClientManager, Placement};
 use crate::config::local_commit;
 use crate::crypto::generate_fingerprint;
 use crate::dtls::{self, DtlsConn, DtlsError, DtlsReceiver};
+use crate::layout::Place;
 use crate::listen::decode_event;
 use dimpl::DtlsCertificate;
 use lan_mouse_ipc::{ClientHandle, DEFAULT_PORT, DisplayGeometry, PlacementReply, Position};
-use lan_mouse_proto::{MAX_EVENT_SIZE, PlacementResult, ProtoEvent};
+use lan_mouse_proto::{
+    Layout, LayoutDevice, LayoutPlace, MAX_EVENT_SIZE, PlacementResult, ProtoEvent,
+};
 use local_channel::mpsc::{Receiver, Sender, channel};
 use std::{
     cell::RefCell,
@@ -299,34 +302,96 @@ async fn connect_to_handle(
 
 /// A client may not answer because it runs an older version.
 const MAX_PLACEMENT_ATTEMPTS: u32 = 5;
+/// The first attempt can be too early to know the version of the client.
+const MAX_ARRANGEMENT_ATTEMPTS: u32 = 4;
 
-/// Repeats a placement until it is answered.
+/// Counts how often the same change was sent.
 #[derive(Default)]
-struct PlacementSender {
+struct Attempts {
     time: u64,
-    attempts: u32,
+    count: u32,
 }
 
-impl PlacementSender {
-    /// returns the message to send now
-    fn next(&mut self, unsent: Option<Placement>) -> Option<ProtoEvent> {
-        let Placement { pos, range, time } = unsent?;
+impl Attempts {
+    /// whether to send the change with the given time (again)
+    fn next(&mut self, time: u64, max: u32) -> bool {
         if self.time != time {
-            *self = Self { time, attempts: 0 };
+            *self = Self { time, count: 0 };
         }
-        if self.attempts == MAX_PLACEMENT_ATTEMPTS {
-            return None;
+        let is_left = self.count < max;
+        self.count += u32::from(is_left);
+        is_left
+    }
+}
+
+/// Repeats changes of the arrangement until they are answered.
+#[derive(Default)]
+struct ChangeSender {
+    arrangement: Attempts,
+    placement: Attempts,
+}
+
+impl ChangeSender {
+    /// Returns the messages to send now.
+    ///
+    /// Older versions only know [`ProtoEvent::Placement`]. It is sent if there is
+    /// no answer to the entire arrangement, as that includes it.
+    fn next(
+        &mut self,
+        client_manager: &ClientManager,
+        handle: ClientHandle,
+        addr: SocketAddr,
+    ) -> Vec<ProtoEvent> {
+        if let Some(time) = client_manager.unsent_arrangement_time(handle) {
+            if self.arrangement.next(time, MAX_ARRANGEMENT_ATTEMPTS) {
+                // v0.11.0 disconnects when it receives unknown messages
+                let is_supported = client_manager.has_peer_commit(handle);
+                return is_supported
+                    .then(|| client_manager.unsent_arrangement(handle, addr))
+                    .flatten()
+                    .map(|arrangement| to_layout(arrangement).events().collect())
+                    .unwrap_or_default();
+            }
         }
-        self.attempts += 1;
-        // where this device is, from the view of the client
-        let pos = match pos.opposite() {
-            Position::Left => lan_mouse_proto::Position::Left,
-            Position::Right => lan_mouse_proto::Position::Right,
-            Position::Top => lan_mouse_proto::Position::Top,
-            Position::Bottom => lan_mouse_proto::Position::Bottom,
-        };
-        let range = range.mirrored();
-        Some(ProtoEvent::Placement { pos, range, time })
+        client_manager
+            .unsent_placement(handle, addr)
+            .filter(|p| self.placement.next(p.time, MAX_PLACEMENT_ATTEMPTS))
+            .map(|Placement { pos, range, time }| ProtoEvent::Placement {
+                // where this device is, from the view of the client
+                pos: to_proto_pos(pos.opposite()),
+                range: range.mirrored(),
+                time,
+            })
+            .into_iter()
+            .collect()
+    }
+}
+
+fn to_layout(arrangement: Arrangement) -> Layout {
+    let to_place = |Place { pos, range, bounds }| LayoutPlace {
+        pos: to_proto_pos(pos),
+        range,
+        bounds,
+    };
+    let others = arrangement.others.into_iter();
+    Layout {
+        time: arrangement.time,
+        sender: to_place(arrangement.sender),
+        others: others
+            .map(|(id, place)| LayoutDevice {
+                id,
+                place: to_place(place),
+            })
+            .collect(),
+    }
+}
+
+fn to_proto_pos(pos: Position) -> lan_mouse_proto::Position {
+    match pos {
+        Position::Left => lan_mouse_proto::Position::Left,
+        Position::Right => lan_mouse_proto::Position::Right,
+        Position::Top => lan_mouse_proto::Position::Top,
+        Position::Bottom => lan_mouse_proto::Position::Bottom,
     }
 }
 
@@ -337,7 +402,7 @@ async fn ping_pong(
     conn: DtlsConn,
     ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
 ) {
-    let mut placement = PlacementSender::default();
+    let mut changes = ChangeSender::default();
     loop {
         let (buf, len) = ProtoEvent::Ping.into();
 
@@ -350,7 +415,7 @@ async fn ping_pong(
             }
             log::trace!("PING >->->->->- {addr}");
 
-            if let Some(event) = placement.next(client_manager.unsent_placement(handle, addr)) {
+            for event in changes.next(&client_manager, handle, addr) {
                 log::debug!("{event} >->->->->- {addr}");
                 let (buf, len): ([u8; MAX_EVENT_SIZE], usize) = event.into();
                 // a broken connection is handled by the next ping
@@ -434,13 +499,16 @@ async fn receive_loop(
                         }
                     }
                     ProtoEvent::PlacementAck { time, result } => {
-                        let reply = match result {
-                            PlacementResult::Applied => PlacementReply::Applied,
-                            PlacementResult::Kept => PlacementReply::Kept,
-                            PlacementResult::Unknown => PlacementReply::Unknown,
-                        };
+                        let reply = to_reply(result);
                         log::info!("client {handle} was told about its place: {reply:?}");
                         client_manager.set_placement_reply(handle, time, reply);
+                    }
+                    ProtoEvent::LayoutAck { time, result } => {
+                        let reply = to_reply(result);
+                        log::info!(
+                            "client {handle} was told how the devices are arranged: {reply:?}"
+                        );
+                        client_manager.set_arrangement_reply(handle, time, reply);
                     }
                     event => tx.send((handle, event)).expect("channel closed"),
                 }
@@ -453,6 +521,14 @@ async fn receive_loop(
         }
     }
     disconnect(&client_manager, handle, addr, &conns).await;
+}
+
+fn to_reply(result: PlacementResult) -> PlacementReply {
+    match result {
+        PlacementResult::Applied => PlacementReply::Applied,
+        PlacementResult::Kept => PlacementReply::Kept,
+        PlacementResult::Unknown => PlacementReply::Unknown,
+    }
 }
 
 async fn disconnect(
@@ -519,30 +595,73 @@ mod tests {
         }
     }
 
+    fn moved_client(displays: &[DisplayGeometry]) -> (ClientManager, ClientHandle, SocketAddr) {
+        let clients = ClientManager::default();
+        clients.set_local_displays(displays.to_vec());
+        let handle = clients.add_client();
+        clients.set_fix_ips(handle, vec![[10, 0, 0, 1].into()]);
+        clients.activate_client(handle);
+        let half = EdgeRange::new(0., 0.5).unwrap();
+        clients.set_placement(handle, Position::Bottom, half);
+        clients.share_arrangement();
+        (clients, handle, ([10, 0, 0, 1], 4242).into())
+    }
+
+    fn assert_placement(events: &[ProtoEvent]) {
+        let [ProtoEvent::Placement { pos, range, .. }] = events else {
+            panic!("not a placement: {events:?}");
+        };
+        assert_eq!(*pos, lan_mouse_proto::Position::Top);
+        assert_eq!(*range, EdgeRange::new(0., 2.).unwrap());
+    }
+
     #[test]
     fn placements_are_mirrored_and_repeated_a_few_times() {
-        let placement = |time| Placement {
-            pos: Position::Bottom,
-            range: EdgeRange::new(0., 0.5).unwrap(),
-            time,
-        };
-        let mut sender = PlacementSender::default();
-        assert!(sender.next(None).is_none());
-        for time in [1, 2] {
+        // without the own displays, the entire arrangement is not known
+        let (clients, handle, addr) = moved_client(&[]);
+        let mut sender = ChangeSender::default();
+        for pos in [Position::Left, Position::Bottom] {
+            // a new change is sent as often
+            clients.set_placement(handle, pos, EdgeRange::new(0., 0.5).unwrap());
             for _ in 0..MAX_PLACEMENT_ATTEMPTS {
-                let Some(ProtoEvent::Placement {
-                    pos,
-                    range,
-                    time: sent,
-                }) = sender.next(Some(placement(time)))
-                else {
-                    panic!("nothing sent");
-                };
-                assert!(matches!(pos, lan_mouse_proto::Position::Top));
-                assert_eq!((range, sent), (EdgeRange::new(0., 2.).unwrap(), time));
+                let events = sender.next(&clients, handle, addr);
+                assert!(matches!(events[..], [ProtoEvent::Placement { .. }]));
+                if pos == Position::Bottom {
+                    assert_placement(&events);
+                }
             }
-            assert!(sender.next(Some(placement(time))).is_none());
+            assert!(sender.next(&clients, handle, addr).is_empty());
         }
+    }
+
+    #[test]
+    fn older_versions_get_the_placement_after_the_arrangement() {
+        let (clients, handle, addr) = moved_client(&[display(0)]);
+        let mut sender = ChangeSender::default();
+        // the version is not known yet
+        assert!(sender.next(&clients, handle, addr).is_empty());
+        clients.set_peer_commit(handle, Some(*b"01234567"));
+        for _ in 1..MAX_ARRANGEMENT_ATTEMPTS {
+            let events = sender.next(&clients, handle, addr);
+            assert!(events.len() > 1);
+            let is_layout = |e: &ProtoEvent| matches!(e, ProtoEvent::Layout { .. });
+            assert!(events.iter().all(is_layout));
+        }
+        for _ in 0..MAX_PLACEMENT_ATTEMPTS {
+            assert_placement(&sender.next(&clients, handle, addr));
+        }
+        assert!(sender.next(&clients, handle, addr).is_empty());
+    }
+
+    #[test]
+    fn nothing_is_sent_after_the_arrangement_was_answered() {
+        let (clients, handle, addr) = moved_client(&[display(0)]);
+        clients.set_peer_commit(handle, Some(*b"01234567"));
+        let mut sender = ChangeSender::default();
+        assert!(!sender.next(&clients, handle, addr).is_empty());
+        let time = clients.unsent_arrangement_time(handle).unwrap();
+        clients.set_arrangement_reply(handle, time, PlacementReply::Applied);
+        assert!(sender.next(&clients, handle, addr).is_empty());
     }
 
     #[test]
