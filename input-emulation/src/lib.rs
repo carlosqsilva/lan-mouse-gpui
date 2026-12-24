@@ -285,7 +285,7 @@ mod tests {
             Ok(())
         }
         fn displays(&self) -> Vec<DisplayGeometry> {
-            Vec::new()
+            vec![]
         }
         async fn create(&mut self, _: EmulationHandle) {}
         async fn destroy(&mut self, _: EmulationHandle) {}

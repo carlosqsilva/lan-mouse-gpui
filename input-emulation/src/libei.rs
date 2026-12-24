@@ -164,8 +164,7 @@ impl LibeiEmulation {
         let retry_flush = Arc::new(Notify::new());
         // The reis event stream already registers the socket for readability, so
         // writable readiness is tracked on a duplicate of the descriptor.
-        let write_ready =
-            AsyncFd::with_interest(context.as_fd().try_clone_to_owned()?, Interest::WRITABLE)?;
+        let write_ready = async_fd(context.as_fd().try_clone_to_owned()?, Interest::WRITABLE)?;
         let flush_handler = {
             let context = context.clone();
             let retry_flush = retry_flush.clone();
@@ -317,9 +316,7 @@ impl Emulation for LibeiEmulation {
             absolute.pointer.motion_absolute(x as f32, y as f32);
             absolute.device.frame(self.conn.serial(), now);
         }
-        self.context
-            .flush()
-            .map_err(|e| io::Error::new(e.kind(), e))?;
+        flush_or_retry_later(&self.context, &self.retry_flush)?;
         Ok(())
     }
 
@@ -358,6 +355,13 @@ fn check_connection(
         .unwrap()
         .take()
         .unwrap_or(EmulationError::EndOfStream))
+}
+
+/// Registers a descriptor with the tokio runtime.
+fn async_fd(fd: OwnedFd, interest: Interest) -> io::Result<AsyncFd<OwnedFd>> {
+    // SAFETY: an `OwnedFd` is open and refers to the same file description until it is
+    // dropped, which the returned `AsyncFd` does itself.
+    Ok(unsafe { AsyncFd::register_with_interest(fd, interest) }?)
 }
 
 /// Sends buffered requests without waiting for the socket.
@@ -570,7 +574,7 @@ mod tests {
 
     struct FullSocket {
         /// Keeps the read registration alive, like the reis event stream does.
-        _read_ready: AsyncFd<UnixStream>,
+        _read_ready: AsyncFd<OwnedFd>,
         context: ei::Context,
         write_ready: AsyncFd<OwnedFd>,
         peer: UnixStream,
@@ -585,9 +589,9 @@ mod tests {
     fn full_socket() -> FullSocket {
         let (socket, peer) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let read_ready = AsyncFd::with_interest(socket, Interest::READABLE).unwrap();
-        let context = ei::Context::new(read_ready.get_ref().try_clone().unwrap()).unwrap();
-        let write_ready = AsyncFd::with_interest(
+        let context = ei::Context::new(socket.try_clone().unwrap()).unwrap();
+        let read_ready = async_fd(socket.into(), Interest::READABLE).unwrap();
+        let write_ready = async_fd(
             context.as_fd().try_clone_to_owned().unwrap(),
             Interest::WRITABLE,
         )
