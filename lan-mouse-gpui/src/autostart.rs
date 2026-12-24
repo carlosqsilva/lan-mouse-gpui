@@ -1,11 +1,11 @@
-//! Starting the app when the user logs in.
+//! Starting the app when the user logs in, see `macos_autostart` for macOS.
 //!
-//! The system reads a file for this, whose existence is the only state: it can
-//! also be removed in the settings of the system.
+//! The desktop reads a file for this, whose existence is the only state: it can
+//! also be removed in the settings of the desktop.
 
 use std::{env, fs, io, path::PathBuf};
 
-/// Set if only the menu bar item or tray icon should show up at start.
+/// Set if only the tray icon should show up at start.
 const HIDDEN: &str = "LAN_MOUSE_HIDDEN";
 
 pub fn is_hidden_start() -> bool {
@@ -47,61 +47,6 @@ fn home() -> io::Result<PathBuf> {
     absolute_dir("HOME").ok_or_else(|| io::Error::other("HOME is not set"))
 }
 
-#[cfg(target_os = "macos")]
-fn file() -> io::Result<PathBuf> {
-    let name = format!("Library/LaunchAgents/{}.plist", crate::APP_ID);
-    Ok(home()?.join(name))
-}
-
-#[cfg(target_os = "macos")]
-fn program() -> io::Result<PathBuf> {
-    env::current_exe()
-}
-
-/// macOS keeps the file if the user disables it in the settings, and doesn't
-/// start the app then.
-#[cfg(target_os = "macos")]
-fn is_disabled(_: &str) -> bool {
-    false
-}
-
-#[cfg(target_os = "macos")]
-fn content(program: &str) -> String {
-    let program = program
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    // Without `Interactive`, macOS slows it down like a background job.
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>{label}</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>{program}</string>
-    </array>
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>{HIDDEN}</key>
-        <string>1</string>
-    </dict>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>ProcessType</key>
-    <string>Interactive</string>
-    <key>LimitLoadToSessionType</key>
-    <string>Aqua</string>
-</dict>
-</plist>
-"#,
-        label = crate::APP_ID,
-    )
-}
-
-#[cfg(not(target_os = "macos"))]
 fn file() -> io::Result<PathBuf> {
     let config = match absolute_dir("XDG_CONFIG_HOME") {
         Some(dir) => dir,
@@ -110,7 +55,6 @@ fn file() -> io::Result<PathBuf> {
     Ok(config.join(format!("autostart/{}.desktop", crate::APP_ID)))
 }
 
-#[cfg(not(target_os = "macos"))]
 fn program() -> io::Result<PathBuf> {
     let program = env::current_exe()?;
     // An AppImage runs from a temporary directory. The variables may also be
@@ -122,12 +66,10 @@ fn program() -> io::Result<PathBuf> {
 }
 
 /// Some desktops do this instead of removing the file.
-#[cfg(not(target_os = "macos"))]
 fn is_disabled(content: &str) -> bool {
     content.lines().any(|line| line.trim() == "Hidden=true")
 }
 
-#[cfg(not(target_os = "macos"))]
 fn content(program: &str) -> String {
     let mut quoted = String::new();
     for c in program.chars() {
@@ -157,14 +99,6 @@ fn content(program: &str) -> String {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn path_is_escaped() {
-        let content = content("/Applications/A & <B>.app/lan-mouse");
-        assert!(content.contains("<string>/Applications/A &amp; &lt;B&gt;.app/lan-mouse</string>"));
-    }
-
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn path_is_escaped() {
         let exec = |program| {
@@ -182,7 +116,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn hidden_entry_is_disabled() {
         let content = content("/usr/bin/lan-mouse");

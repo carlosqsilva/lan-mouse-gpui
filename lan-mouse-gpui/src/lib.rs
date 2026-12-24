@@ -4,6 +4,10 @@
 
 mod access;
 mod arrangement;
+#[cfg(not(target_os = "macos"))]
+mod autostart;
+#[cfg(target_os = "macos")]
+#[path = "macos_autostart.rs"]
 mod autostart;
 mod client_row;
 mod controls;

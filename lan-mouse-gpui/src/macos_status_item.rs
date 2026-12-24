@@ -258,7 +258,7 @@ pub(crate) unsafe fn nsstring(value: &CStr) -> Id {
 #[link(name = "objc")]
 extern "C" {
     fn objc_allocateClassPair(superclass: Class, name: *const c_char, extra_bytes: usize) -> Class;
-    fn objc_getClass(name: *const c_char) -> Class;
+    pub(crate) fn objc_getClass(name: *const c_char) -> Class;
     fn objc_registerClassPair(class: Class);
     fn sel_registerName(name: *const c_char) -> Sel;
     fn class_addMethod(class: Class, name: Sel, imp: *const c_void, types: *const c_char) -> Bool;
