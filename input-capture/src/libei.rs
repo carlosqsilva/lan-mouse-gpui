@@ -1,12 +1,9 @@
-use ashpd::{
-    desktop::{
-        Session,
-        input_capture::{
-            Activated, ActivatedBarrier, Barrier, BarrierID, Capabilities, CreateSessionOptions,
-            InputCapture, Region, ReleaseOptions, Zones,
-        },
+use ashpd::desktop::{
+    PersistMode, Session,
+    input_capture::{
+        Activated, ActivatedBarrier, Barrier, BarrierID, Capabilities, CreateSessionOptions,
+        InputCapture, Region, ReleaseOptions, StartOptions, Zones,
     },
-    enumflags2::BitFlags,
 };
 use async_trait::async_trait;
 use futures::{FutureExt, StreamExt};
@@ -18,9 +15,10 @@ use reis::{
 use std::{
     cell::Cell,
     collections::HashMap,
-    env, io,
+    env, fs, io,
     num::NonZeroU32,
     os::unix::net::UnixStream,
+    path::PathBuf,
     pin::Pin,
     rc::Rc,
     sync::{Arc, LazyLock, Mutex},
@@ -37,18 +35,22 @@ use tokio_util::sync::CancellationToken;
 
 use futures_core::Stream;
 
-use input_event::Event;
+use input_event::{
+    Event,
+    geometry::{Display, EdgePoint, edge_fraction, edge_point},
+};
 
 use crate::{CaptureEvent, WindowIdentifier};
 
 use super::{
-    Capture as LanMouseInputCapture, Position,
+    Capture as LanMouseInputCapture, Displays, Exits, Position,
     error::{CaptureError, LibeiCaptureCreationError},
 };
 
 /* there is a bug in xdg-remote-desktop-portal-gnome / mutter that
  * prevents receiving further events after a session has been disabled once.
- * Therefore the session needs to be recreated when the barriers are updated */
+ * Therefore the session needs to be recreated there when the barriers are updated.
+ * Elsewhere it is kept, because KDE asks for permission for each new session. */
 
 /* mutter also kills the session whenever ei devices come and go, so there the
  * whole session has to be torn down and recreated on every device change.
@@ -69,7 +71,7 @@ fn restart_session_on_device_change() -> bool {
     }
 }
 
-/// events that necessitate restarting the capture session
+/// events that necessitate updating the barriers
 #[derive(Clone, Copy, Debug)]
 enum LibeiNotifyEvent {
     Create(Position),
@@ -80,9 +82,37 @@ pub struct LibeiInputCapture {
     capture_task: JoinHandle<Result<(), CaptureError>>,
     event_rx: Receiver<(Position, CaptureEvent)>,
     notify_capture: Sender<LibeiNotifyEvent>,
-    notify_release: Arc<Notify>,
+    notify_release: Arc<Release>,
     cancellation_token: CancellationToken,
     terminated: bool,
+}
+
+/// request to release the capture
+#[derive(Default)]
+struct Release {
+    notify: Notify,
+    /// where to place the cursor
+    target: Mutex<Option<EdgePoint>>,
+}
+
+impl Release {
+    fn request(&self, target: Option<EdgePoint>) {
+        *self.target.lock().unwrap() = target;
+        self.notify.notify_waiters();
+    }
+
+    fn take_target(&self) -> Option<EdgePoint> {
+        self.target.lock().unwrap().take()
+    }
+}
+
+fn to_display(r: &Region) -> Display {
+    Display {
+        x: r.x_offset(),
+        y: r.y_offset(),
+        width: r.width(),
+        height: r.height(),
+    }
 }
 
 /// returns (start pos, end pos), inclusive
@@ -146,16 +176,27 @@ fn select_barriers(
     (barriers, pos_for_barrier)
 }
 
+async fn get_zones(
+    input_capture: &InputCapture,
+    session: &Session<InputCapture>,
+) -> Result<Zones, ashpd::Error> {
+    input_capture
+        .zones(session, Default::default())
+        .await?
+        .response()
+}
+
+fn to_displays(zones: &Zones) -> Vec<Display> {
+    zones.regions().iter().map(to_display).collect()
+}
+
 async fn update_barriers(
     input_capture: &InputCapture,
     session: &Session<InputCapture>,
     active_clients: &[Position],
     next_barrier_id: &mut NonZeroU32,
-) -> Result<(Vec<ICBarrier>, HashMap<BarrierID, Position>), ashpd::Error> {
-    let zones = input_capture
-        .zones(session, Default::default())
-        .await?
-        .response()?;
+) -> Result<(Vec<ICBarrier>, HashMap<BarrierID, Position>, Vec<Display>), ashpd::Error> {
+    let zones = get_zones(input_capture, session).await?;
     log::debug!("zones: {zones:?}");
 
     let (barriers, id_map) = select_barriers(&zones, active_clients, next_barrier_id);
@@ -173,29 +214,94 @@ async fn update_barriers(
         .await?;
     let response = response.response()?;
     log::debug!("{response:?}");
-    Ok((barriers, id_map))
+    let displays = to_displays(&zones);
+    Ok((barriers, id_map, displays))
 }
 
+/// Where the token to restore the permission is saved, next to the one of the emulation.
+fn token_path() -> Option<PathBuf> {
+    let cache_dir = env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".cache")))?;
+    Some(cache_dir.join("lan-mouse").join("input-capture.token"))
+}
+
+fn read_token() -> Option<String> {
+    let token = fs::read_to_string(token_path()?).ok()?;
+    Some(token.trim().to_owned()).filter(|token| !token.is_empty())
+}
+
+fn write_token(token: &str) -> io::Result<()> {
+    let path = token_path().ok_or(io::ErrorKind::NotFound)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, token)
+}
+
+/// Asks for permission, unless the user allowed to restore it.
 async fn create_session(
     input_capture: &InputCapture,
     window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
-) -> std::result::Result<(Session<InputCapture>, BitFlags<Capabilities>), ashpd::Error> {
+) -> std::result::Result<Session<InputCapture>, ashpd::Error> {
     log::debug!("creating input capture session: {window_identifier:?}");
     let window_identifier = window_identifier.lock().unwrap().clone();
-    let create_session_options = CreateSessionOptions::default().set_capabilities(
-        Capabilities::Keyboard | Capabilities::Pointer | Capabilities::Touchscreen,
-    );
-    let ashpd_window_identifier: Option<ashpd::WindowIdentifier> =
-        window_identifier.map(|i| i.into());
-    input_capture
-        .create_session(ashpd_window_identifier.as_ref(), create_session_options)
-        .await
+    let window_identifier: Option<ashpd::WindowIdentifier> = window_identifier.map(|i| i.into());
+    let capabilities = Capabilities::Keyboard | Capabilities::Pointer | Capabilities::Touchscreen;
+
+    let session = match input_capture.create_session2(Default::default()).await {
+        Ok(session) => session,
+        Err(ashpd::Error::RequiresVersion(..)) => {
+            log::debug!("the portal can't restore the permission for input capture");
+            let options = CreateSessionOptions::default().set_capabilities(capabilities);
+            let (session, _) = input_capture
+                .create_session(window_identifier.as_ref(), options)
+                .await?;
+            return Ok(session);
+        }
+        Err(e) => return Err(e),
+    };
+
+    let options = StartOptions::default()
+        .set_capabilities(capabilities)
+        .set_persist_mode(PersistMode::ExplicitlyRevoked)
+        .set_restore_token(read_token());
+    log::info!("requesting permission for input capture");
+    let response = input_capture
+        .start(&session, window_identifier.as_ref(), options)
+        .await?
+        .response()?;
+
+    // a token is only valid once
+    if let Some(token) = response.restore_token() {
+        if let Err(e) = write_token(token) {
+            log::warn!("failed to save the input capture token: {e}");
+        }
+    }
+    Ok(session)
+}
+
+type Eis = (ei::Context, Connection, EiConvertEventStream);
+
+/// A session the user gave permission for.
+struct PermittedSession {
+    session: Session<InputCapture>,
+    /// can only be set up once per session
+    eis: Option<Eis>,
+}
+
+impl PermittedSession {
+    async fn close(self) {
+        if let Err(e) = self.session.close().await {
+            log::warn!("session.close(): {e}");
+        }
+    }
 }
 
 async fn connect_to_eis(
     input_capture: &InputCapture,
     session: &Session<InputCapture>,
-) -> Result<(ei::Context, Connection, EiConvertEventStream), CaptureError> {
+) -> Result<Eis, CaptureError> {
     log::debug!("connect_to_eis");
     let fd = input_capture
         .connect_to_eis(session, Default::default())
@@ -215,8 +321,8 @@ async fn connect_to_eis(
 }
 
 async fn libei_event_handler(
-    mut ei_event_stream: EiConvertEventStream,
-    context: ei::Context,
+    ei_event_stream: &mut EiConvertEventStream,
+    context: &ei::Context,
     event_tx: Sender<(Position, CaptureEvent)>,
     release_session: Arc<Notify>,
     current_pos: Rc<Cell<Option<Position>>>,
@@ -228,7 +334,7 @@ async fn libei_event_handler(
             .ok_or(CaptureError::EndOfStream)??;
         log::trace!("from ei: {ei_event:?}");
         let client = current_pos.get();
-        handle_ei_event(ei_event, client, &context, &event_tx, &release_session).await?;
+        handle_ei_event(ei_event, client, context, &event_tx, &release_session).await?;
     }
 }
 
@@ -237,13 +343,22 @@ impl LibeiInputCapture {
     /// `window_id` is a window identifier for user prompts
     pub async fn new(
         window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
+        exits: Exits,
+        displays: Displays,
     ) -> std::result::Result<Self, LibeiCaptureCreationError> {
         let input_capture = InputCapture::new().await?;
-        let first_session = Some(create_session(&input_capture, window_identifier.clone()).await?);
+        let first_session = create_session(&input_capture, window_identifier.clone()).await?;
+
+        // barriers, which need the zones as well, are only set up once there is a client
+        match get_zones(&input_capture, &first_session).await {
+            Ok(zones) => displays.set(&to_displays(&zones)),
+            Err(e) => log::warn!("could not get the displays: {e}"),
+        }
+        let first_session = Some(first_session);
 
         let (event_tx, event_rx) = mpsc::channel(1);
         let (notify_capture, notify_rx) = mpsc::channel(1);
-        let notify_release = Arc::new(Notify::new());
+        let notify_release = Arc::new(Release::default());
 
         let cancellation_token = CancellationToken::new();
 
@@ -255,6 +370,8 @@ impl LibeiInputCapture {
             event_tx,
             cancellation_token.clone(),
             window_identifier,
+            exits,
+            displays,
         );
         let capture_task = tokio::task::spawn_local(capture);
 
@@ -271,16 +388,19 @@ impl LibeiInputCapture {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn do_capture(
     input_capture: InputCapture,
     mut capture_event: Receiver<LibeiNotifyEvent>,
-    notify_release: Arc<Notify>,
-    session: Option<(Session<InputCapture>, BitFlags<Capabilities>)>,
+    notify_release: Arc<Release>,
+    session: Option<Session<InputCapture>>,
     event_tx: Sender<(Position, CaptureEvent)>,
     cancellation_token: CancellationToken,
     window_identifier: Arc<Mutex<Option<WindowIdentifier>>>,
+    exits: Exits,
+    report_displays: Displays,
 ) -> Result<(), CaptureError> {
-    let mut session = session.map(|s| s.0);
+    let mut session = session.map(|session| PermittedSession { session, eis: None });
 
     let input_capture = &input_capture;
     let mut active_clients: Vec<Position> = vec![];
@@ -320,40 +440,62 @@ async fn do_capture(
         };
 
         if !active_clients.is_empty() {
-            // create session
-            let mut session = match session.take() {
+            let mut current = match session.take() {
                 Some(s) => s,
-                None => {
-                    create_session(input_capture, window_identifier.clone())
-                        .await?
-                        .0
-                }
+                None => PermittedSession {
+                    session: create_session(input_capture, window_identifier.clone()).await?,
+                    eis: None,
+                },
             };
+            let reused = current.eis.is_some();
 
             let capture_session = do_capture_session(
                 input_capture,
-                &mut session,
+                &mut current,
                 &event_tx,
                 &active_clients,
                 &mut next_barrier_id,
                 &notify_release,
                 (cancel_session.clone(), cancel_update.clone()),
+                &exits,
+                &report_displays,
             );
+            // a session that fails to start must not wait for an update
+            let capture_session = async {
+                let result = capture_session.await;
+                cancel_update.cancel();
+                result
+            };
 
             let (capture_result, ()) = tokio::join!(capture_session, handle_session_update_request);
             log::debug!("capture session + session_update task done!");
 
             // disable capture
             log::debug!("disabling input capture");
-            if let Err(e) = input_capture.disable(&session, Default::default()).await {
+            if let Err(e) = input_capture
+                .disable(&current.session, Default::default())
+                .await
+            {
                 log::warn!("input_capture.disable(&session) {e}");
             }
-            if let Err(e) = session.close().await {
-                log::warn!("session.close(): {e}");
+
+            // only the barriers have to be updated
+            let keep = capture_result.is_ok()
+                && !*RESTART_SESSION_ON_DEVICE_CHANGE
+                && !cancellation_token.is_cancelled()
+                && (capture_event_occured.is_some() || zones_have_changed);
+            if keep {
+                session = Some(current);
+            } else {
+                current.close().await;
             }
 
-            // propagate error from capture session
-            capture_result?;
+            match capture_result {
+                // it may have been closed in the meantime
+                Err(e) if reused => log::warn!("capture session failed, creating a new one: {e}"),
+                // propagate error from capture session
+                result => result?,
+            }
         } else {
             handle_session_update_request.await;
         }
@@ -368,30 +510,43 @@ async fn do_capture(
 
         // break
         if cancellation_token.is_cancelled() {
+            if let Some(session) = session.take() {
+                session.close().await;
+            }
             break Ok(());
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn do_capture_session(
     input_capture: &InputCapture,
-    session: &mut Session<InputCapture>,
+    session: &mut PermittedSession,
     event_tx: &Sender<(Position, CaptureEvent)>,
     active_clients: &[Position],
     next_barrier_id: &mut NonZeroU32,
-    notify_release: &Notify,
+    notify_release: &Release,
     cancel: (CancellationToken, CancellationToken),
+    exits: &Exits,
+    report_displays: &Displays,
 ) -> Result<(), CaptureError> {
     let (cancel_session, cancel_update) = cancel;
     // current client
     let current_pos = Rc::new(Cell::new(None));
 
     // connect to eis server
-    let (context, _conn, ei_event_stream) = connect_to_eis(input_capture, session).await?;
+    let PermittedSession { session, eis } = session;
+    let session = &*session;
+    let (context, _conn, ei_event_stream) = match eis {
+        Some(eis) => eis,
+        None => eis.insert(connect_to_eis(input_capture, session).await?),
+    };
+    let context = &*context;
 
     // set barriers
-    let (barriers, pos_for_barrier_id) =
+    let (barriers, pos_for_barrier_id, displays) =
         update_barriers(input_capture, session, active_clients, next_barrier_id).await?;
+    report_displays.set(&displays);
 
     log::debug!("enabling session");
     input_capture.enable(session, Default::default()).await?;
@@ -434,13 +589,29 @@ async fn do_capture_session(
                     log::debug!("activated: {activated:?}");
 
                     let pos = client_for_activation(&activated, &barriers, &pos_for_barrier_id)?;
-                    current_pos.replace(Some(pos));
+                    let fraction = activated
+                        .cursor_position()
+                        .and_then(|(x, y)| edge_fraction(&displays, pos, (x as f64, y as f64)));
+
+                    // Barriers always span an entire edge, so there may be no
+                    // client at this part of it. Give the cursor back.
+                    if !exits.is_exit(pos, fraction) {
+                        log::debug!("no client at {pos} {fraction:?}");
+                        current_pos.replace(None);
+                        let target = fraction
+                            .and_then(|fraction| edge_point(&displays, EdgePoint { pos, fraction }));
+                        release_capture(input_capture, session, activated, pos, target).await?;
+                        continue;
+                    }
 
                     // client entered => send event
-                    event_tx.send((pos, CaptureEvent::Begin)).await.expect("no channel");
+                    current_pos.replace(Some(pos));
+                    // discard the target of a request that came too late
+                    notify_release.take_target();
+                    event_tx.send((pos, CaptureEvent::Begin { fraction })).await.expect("no channel");
 
                     tokio::select! {
-                        _ = notify_release.notified() => { /* capture release */
+                        _ = notify_release.notify.notified() => { /* capture release */
                             log::debug!("release session requested");
                         },
                         _ = release_session.notified() => { /* release session */
@@ -453,10 +624,13 @@ async fn do_capture_session(
                         },
                     }
 
-                    release_capture(input_capture, session, activated, pos).await?;
+                    let target = notify_release
+                        .take_target()
+                        .and_then(|target| edge_point(&displays, target));
+                    release_capture(input_capture, session, activated, pos, target).await?;
 
                 }
-                _ = notify_release.notified() => { /* capture release -> we are not capturing anyway, so ignore */
+                _ = notify_release.notify.notified() => { /* capture release -> we are not capturing anyway, so ignore */
                     log::debug!("release session requested");
                 },
                 _ = release_session.notified() => { /* release session */
@@ -497,6 +671,7 @@ async fn release_capture(
     session: &Session<InputCapture>,
     activated: Activated,
     current_pos: Position,
+    target: Option<(f64, f64)>,
 ) -> Result<(), CaptureError> {
     if let Some(activation_id) = activated.activation_id() {
         log::debug!("releasing input capture {activation_id}");
@@ -513,7 +688,7 @@ async fn release_capture(
         Position::Bottom => (0., -1.),
     };
     // release 1px to the right of the entered zone
-    let cursor_position = (x as f64 + dx, y as f64 + dy);
+    let cursor_position = target.unwrap_or((x as f64 + dx, y as f64 + dy));
     let release_options = ReleaseOptions::default()
         .set_activation_id(activated.activation_id())
         .set_cursor_position(Some(cursor_position));
@@ -645,8 +820,8 @@ impl LanMouseInputCapture for LibeiInputCapture {
         Ok(())
     }
 
-    async fn release(&mut self) -> Result<(), CaptureError> {
-        self.notify_release.notify_waiters();
+    async fn release(&mut self, target: Option<EdgePoint>) -> Result<(), CaptureError> {
+        self.notify_release.request(target);
         Ok(())
     }
 

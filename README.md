@@ -203,6 +203,20 @@ Without a system tray, closing the window quits.
 To connect a device you want to control, simply click the `Add` button and enter the hostname
 of the device.
 
+Drag the device to where it is, next to the screens of your computer. Several devices can share a side. To place one
+along an entire side instead, choose its `Position` or click `Use whole side` in its settings. The size of a device is
+known once it was connected. The same goes for the name in
+parentheses, which is the one you gave the device when allowing it to control this computer.
+
+Arranging them on one computer is enough: if the other one has this computer in its list too and allows it to connect,
+it is updated to match.
+
+KDE asks whether Lan Mouse may capture input when it starts. To be asked only once, tick
+`Allow the application to do this without asking next time` before clicking `Allow`.
+
+The cursor enters the other device at the same relative height (or width) where it left this one, if both run
+a version supporting this.
+
 When you first move the cursor to it, the *remote* device asks whether your *local* device may control it.
 Click `Allow` there if the fingerprint, of the form "aa:bb:cc:...", is the one shown on your *local* device
 under "Fingerprint of this computer". It can also be entered in advance with the `Add fingerprint` button.
@@ -295,6 +309,10 @@ port = 4242
 [[clients]]
 # position (left | right | top | bottom)
 position = "right"
+# optional part of that side occupied by the client, from 0 (top / left end)
+# to 1 (bottom / right end), defaults to the entire side
+# (set by dragging the client in the window)
+range = [0.0, 0.5]
 # hostname
 hostname = "iridium"
 # activate this client immediately when lan-mouse is started
@@ -315,6 +333,18 @@ port = 4242
 ```
 
 Where `left` can be either `left`, `right`, `top` or `bottom`.
+
+Multiple clients can be active on the same side if their `range`s don't overlap. The whole edge of the client is
+mapped to its range. A range can extend past 0 and 1, e.g. `[-0.2, 1.1]`, for a client that is larger than the side
+next to it. The range can also be changed with `lan-mouse cli set-range <id> <start> <end>`.
+
+If two devices have each other as a client, moving one of them also updates the other one, see
+[Keeping the arrangement in sync](DOC.md#keeping-the-arrangement-in-sync). `placed_at` is saved to know which change is
+the latest. Changes to the config file itself are not sent to other devices.
+
+Lan Mouse also saves the screen sizes of each client as `displays` and its `fingerprint`, to show it and the name given
+to that fingerprint while it is not connected.
+These are updated automatically.
 
 ## Roadmap
 - [x] Graphical frontend (GPUI)

@@ -1,4 +1,7 @@
-use super::{Capture, CaptureError, CaptureEvent, Position, error::MacosCaptureCreationError};
+use super::{
+    Capture, CaptureError, CaptureEvent, Displays, EdgePoint, Exits, Position,
+    error::MacosCaptureCreationError,
+};
 use async_trait::async_trait;
 use bitflags::bitflags;
 use core_foundation::{
@@ -20,6 +23,7 @@ use core_graphics::{
 use futures_core::Stream;
 use input_event::{
     BTN_BACK, BTN_FORWARD, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, Event, KeyboardEvent, PointerEvent,
+    geometry::{Display, edge_fraction, edge_point},
 };
 use keycode::{KeyMap, KeyMapping};
 use libc::c_void;
@@ -38,7 +42,7 @@ use tokio::sync::{
     oneshot,
 };
 
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Bounds {
     xmin: f64,
     xmax: f64,
@@ -46,23 +50,41 @@ struct Bounds {
     ymax: f64,
 }
 
+impl Bounds {
+    /// smallest bounds containing all `displays`, `None` if there are none
+    fn enclosing(displays: impl IntoIterator<Item = Bounds>) -> Option<Bounds> {
+        displays.into_iter().reduce(|a, b| Bounds {
+            xmin: a.xmin.min(b.xmin),
+            xmax: a.xmax.max(b.xmax),
+            ymin: a.ymin.min(b.ymin),
+            ymax: a.ymax.max(b.ymax),
+        })
+    }
+}
+
 #[derive(Debug)]
 struct InputCaptureState {
     /// active capture positions
     active_clients: Lazy<HashSet<Position>>,
+    /// parts of the sides where the cursor can leave
+    exits: Exits,
     /// the currently entered capture position, if any
     current_pos: Option<Position>,
     /// position where the cursor was captured
     enter_position: Option<CGPoint>,
     /// bounds of the input capture area
     bounds: Bounds,
+    /// geometry of the active displays
+    displays: Vec<Display>,
+    /// reports changes of `displays`
+    report_displays: Displays,
     /// current state of modifier keys
     modifier_state: XMods,
 }
 
 #[derive(Debug)]
 enum ProducerEvent {
-    Release,
+    Release(Option<EdgePoint>),
     Create(Position),
     Destroy(Position),
     Grab(Position),
@@ -71,19 +93,23 @@ enum ProducerEvent {
 }
 
 impl InputCaptureState {
-    fn new() -> Result<Self, MacosCaptureCreationError> {
+    fn new(exits: Exits, report_displays: Displays) -> Result<Self, MacosCaptureCreationError> {
         let mut res = Self {
             active_clients: Lazy::new(HashSet::new),
+            exits,
             current_pos: None,
             enter_position: None,
             bounds: Bounds::default(),
+            displays: vec![],
+            report_displays,
             modifier_state: Default::default(),
         };
         res.update_bounds()?;
         Ok(res)
     }
 
-    fn crossed(&mut self, event: &CGEvent) -> Option<Position> {
+    /// the crossed side and where it was crossed
+    fn crossed(&mut self, event: &CGEvent) -> Option<(Position, Option<f64>)> {
         let location = event.location();
         let relative_x = event.get_double_value_field(EventField::MOUSE_EVENT_DELTA_X);
         let relative_y = event.get_double_value_field(EventField::MOUSE_EVENT_DELTA_Y);
@@ -105,8 +131,11 @@ impl InputCaptureState {
                     && relative_y > 0.0
                     && (location.y + relative_y) >= self.bounds.ymax)
             {
-                log::debug!("Crossed barrier into position: {position:?}");
-                return Some(position);
+                let fraction = edge_fraction(&self.displays, position, (location.x, location.y));
+                if self.exits.is_exit(position, fraction) {
+                    log::debug!("Crossed barrier into position: {position:?} @ {fraction:?}");
+                    return Some((position, fraction));
+                }
             }
         }
         None
@@ -116,13 +145,30 @@ impl InputCaptureState {
     fn update_bounds(&mut self) -> Result<(), MacosCaptureCreationError> {
         let active_ids =
             CGDisplay::active_displays().map_err(MacosCaptureCreationError::ActiveDisplays)?;
-        active_ids.iter().for_each(|d| {
+        self.displays = active_ids
+            .iter()
+            .map(|d| CGDisplay::new(*d).bounds())
+            .map(|bounds| Display {
+                x: bounds.origin.x.round() as i32,
+                y: bounds.origin.y.round() as i32,
+                width: bounds.size.width.round() as u32,
+                height: bounds.size.height.round() as u32,
+            })
+            .collect();
+        self.report_displays.set(&self.displays);
+        // start from scratch, otherwise the bounds never shrink again
+        // after a display was removed
+        if let Some(bounds) = Bounds::enclosing(active_ids.iter().map(|d| {
             let bounds = CGDisplay::new(*d).bounds();
-            self.bounds.xmin = self.bounds.xmin.min(bounds.origin.x);
-            self.bounds.xmax = self.bounds.xmax.max(bounds.origin.x + bounds.size.width);
-            self.bounds.ymin = self.bounds.ymin.min(bounds.origin.y);
-            self.bounds.ymax = self.bounds.ymax.max(bounds.origin.y + bounds.size.height);
-        });
+            Bounds {
+                xmin: bounds.origin.x,
+                xmax: bounds.origin.x + bounds.size.width,
+                ymin: bounds.origin.y,
+                ymax: bounds.origin.y + bounds.size.height,
+            }
+        })) {
+            self.bounds = bounds;
+        }
 
         log::debug!("Updated displays bounds: {0:?}", self.bounds);
         Ok(())
@@ -164,8 +210,13 @@ impl InputCaptureState {
     ) -> Result<(), CaptureError> {
         log::debug!("handling event: {producer_event:?}");
         match producer_event {
-            ProducerEvent::Release => {
+            ProducerEvent::Release(target) => {
                 if self.current_pos.is_some() {
+                    // not captured => the cursor belongs to the user
+                    if let Some((x, y)) = target.and_then(|t| edge_point(&self.displays, t)) {
+                        CGDisplay::warp_mouse_cursor_position(CGPoint::new(x, y))
+                            .unwrap_or_else(|e| log::warn!("{}", CaptureError::WarpCursor(e)));
+                    }
                     self.show_cursor()?;
                     self.current_pos = None;
                 }
@@ -539,12 +590,12 @@ fn create_event_tap<'a>(
             }
         } else if matches!(event_type, CGEventType::MouseMoved) {
             // Did we cross a barrier?
-            if let Some(new_pos) = state.crossed(cg_ev) {
+            if let Some((new_pos, fraction)) = state.crossed(cg_ev) {
                 capture_position = Some(new_pos);
                 state
                     .start_capture(cg_ev, new_pos)
                     .unwrap_or_else(|e| log::warn!("{e}"));
-                res_events.push(CaptureEvent::Begin);
+                res_events.push(CaptureEvent::Begin { fraction });
                 notify_tx
                     .blocking_send(ProducerEvent::Grab(new_pos))
                     .expect("Failed to send notification");
@@ -678,10 +729,13 @@ pub struct MacOSInputCapture {
 }
 
 impl MacOSInputCapture {
-    pub async fn new() -> Result<Self, MacosCaptureCreationError> {
+    pub(crate) async fn new(
+        exits: Exits,
+        displays: Displays,
+    ) -> Result<Self, MacosCaptureCreationError> {
         request_macos_capture_permissions()?;
 
-        let state = Arc::new(Mutex::new(InputCaptureState::new()?));
+        let state = Arc::new(Mutex::new(InputCaptureState::new(exits, displays)?));
         let (event_tx, event_rx) = mpsc::channel(32);
         let (notify_tx, mut notify_rx) = mpsc::channel(32);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -794,11 +848,11 @@ impl Capture for MacOSInputCapture {
         Ok(())
     }
 
-    async fn release(&mut self) -> Result<(), CaptureError> {
+    async fn release(&mut self, target: Option<EdgePoint>) -> Result<(), CaptureError> {
         let notify_tx = self.notify_tx.clone();
         tokio::task::spawn_local(async move {
             log::debug!("notifying Release");
-            let _ = notify_tx.send(ProducerEvent::Release).await;
+            let _ = notify_tx.send(ProducerEvent::Release(target)).await;
         });
         Ok(())
     }
@@ -906,5 +960,35 @@ bitflags! {
         const Mod3Mask = (1<<5);
         const Mod4Mask = (1<<6);
         const Mod5Mask = (1<<7);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_enclose_only_the_given_displays() {
+        let main = Bounds {
+            xmin: 0.,
+            xmax: 1440.,
+            ymin: 0.,
+            ymax: 900.,
+        };
+        let left = Bounds {
+            xmin: -1920.,
+            xmax: 0.,
+            ymin: -100.,
+            ymax: 980.,
+        };
+        let both = Bounds {
+            xmin: -1920.,
+            xmax: 1440.,
+            ymin: -100.,
+            ymax: 980.,
+        };
+        assert_eq!(Bounds::enclosing([main, left]), Some(both));
+        assert_eq!(Bounds::enclosing([main]), Some(main));
+        assert_eq!(Bounds::enclosing([]), None);
     }
 }

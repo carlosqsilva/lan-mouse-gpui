@@ -1,7 +1,8 @@
-use crate::client::ClientManager;
+use crate::client::{ClientManager, Placement};
 use crate::config::local_commit;
-use lan_mouse_ipc::{ClientHandle, DEFAULT_PORT};
-use lan_mouse_proto::{MAX_EVENT_SIZE, ProtoEvent};
+use crate::listen::peer_fingerprint;
+use lan_mouse_ipc::{ClientHandle, DEFAULT_PORT, DisplayGeometry, PlacementReply, Position};
+use lan_mouse_proto::{MAX_EVENT_SIZE, PlacementResult, ProtoEvent};
 use local_channel::mpsc::{Receiver, Sender, channel};
 use std::{
     cell::RefCell,
@@ -189,6 +190,22 @@ impl LanMouseConnection {
             return Err(LanMouseConnectionError::NotConnected);
         }
 
+        self.start_connecting(handle).await;
+        Err(LanMouseConnectionError::NotConnected)
+    }
+
+    /// Connects in the background if there is no connection, even if the last
+    /// attempt just failed. Must not be called for each input event.
+    pub(crate) async fn connect(&self, handle: ClientHandle) {
+        if let Some(addr) = self.client_manager.active_addr(handle) {
+            if self.conns.lock().await.contains_key(&addr) {
+                return;
+            }
+        }
+        self.start_connecting(handle).await;
+    }
+
+    async fn start_connecting(&self, handle: ClientHandle) {
         // check if we are already trying to connect
         let mut connecting = self.connecting.lock().await;
         if !connecting.contains(&handle) {
@@ -205,7 +222,6 @@ impl LanMouseConnection {
                 self.ping_response.clone(),
             ));
         }
-        Err(LanMouseConnectionError::NotConnected)
     }
 }
 
@@ -246,6 +262,9 @@ async fn connect_to_handle(
         retries.borrow_mut().remove(&handle);
         client_manager.set_connect_error(handle, None);
         client_manager.set_active_addr(handle, Some(addr));
+        if let Some(fingerprint) = peer_fingerprint(&conn).await {
+            client_manager.set_fingerprint(handle, fingerprint);
+        }
         conns.lock().await.insert(addr, conn.clone());
         connecting.lock().await.remove(&handle);
 
@@ -263,7 +282,13 @@ async fn connect_to_handle(
         }
 
         // poll connection for active
-        spawn_local(ping_pong(addr, conn.clone(), ping_response.clone()));
+        spawn_local(ping_pong(
+            client_manager.clone(),
+            handle,
+            addr,
+            conn.clone(),
+            ping_response.clone(),
+        ));
 
         // receiver
         spawn_local(receive_loop(
@@ -281,11 +306,47 @@ async fn connect_to_handle(
     Err(LanMouseConnectionError::NotConnected)
 }
 
+/// A client may not answer because it runs an older version.
+const MAX_PLACEMENT_ATTEMPTS: u32 = 5;
+
+/// Repeats a placement until it is answered.
+#[derive(Default)]
+struct PlacementSender {
+    time: u64,
+    attempts: u32,
+}
+
+impl PlacementSender {
+    /// returns the message to send now
+    fn next(&mut self, unsent: Option<Placement>) -> Option<ProtoEvent> {
+        let Placement { pos, range, time } = unsent?;
+        if self.time != time {
+            *self = Self { time, attempts: 0 };
+        }
+        if self.attempts == MAX_PLACEMENT_ATTEMPTS {
+            return None;
+        }
+        self.attempts += 1;
+        // where this device is, from the view of the client
+        let pos = match pos.opposite() {
+            Position::Left => lan_mouse_proto::Position::Left,
+            Position::Right => lan_mouse_proto::Position::Right,
+            Position::Top => lan_mouse_proto::Position::Top,
+            Position::Bottom => lan_mouse_proto::Position::Bottom,
+        };
+        let range = range.mirrored();
+        Some(ProtoEvent::Placement { pos, range, time })
+    }
+}
+
 async fn ping_pong(
+    client_manager: ClientManager,
+    handle: ClientHandle,
     addr: SocketAddr,
     conn: Arc<dyn Conn + Send + Sync>,
     ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
 ) {
+    let mut placement = PlacementSender::default();
     loop {
         let (buf, len) = ProtoEvent::Ping.into();
 
@@ -298,6 +359,13 @@ async fn ping_pong(
             }
             log::trace!("PING >->->->->- {addr}");
 
+            if let Some(event) = placement.next(client_manager.unsent_placement(handle, addr)) {
+                log::debug!("{event} >->->->->- {addr}");
+                let (buf, len): ([u8; MAX_EVENT_SIZE], usize) = event.into();
+                // a broken connection is handled by the next ping
+                let _ = conn.send(&buf[..len]).await;
+            }
+
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
 
@@ -306,6 +374,26 @@ async fn ping_pong(
             let _ = conn.close().await;
             return;
         }
+    }
+}
+
+/// Collects the displays of a peer, which are sent one by one.
+#[derive(Default)]
+struct PeerDisplays(Vec<Option<DisplayGeometry>>);
+
+impl PeerDisplays {
+    /// returns all displays once they are complete
+    fn insert(
+        &mut self,
+        index: u8,
+        count: u8,
+        display: DisplayGeometry,
+    ) -> Option<Vec<DisplayGeometry>> {
+        if self.0.len() != count as usize {
+            self.0 = vec![None; count as usize];
+        }
+        *self.0.get_mut(index as usize)? = Some(display);
+        self.0.iter().copied().collect()
     }
 }
 
@@ -319,6 +407,7 @@ async fn receive_loop(
     ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
 ) {
     let mut buf = [0u8; MAX_EVENT_SIZE];
+    let mut displays = PeerDisplays::default();
     while conn.recv(&mut buf).await.is_ok() {
         match buf.try_into() {
             Ok(event) => {
@@ -331,6 +420,24 @@ async fn receive_loop(
                     }
                     ProtoEvent::Hello { commit } => {
                         client_manager.set_peer_commit(handle, Some(commit));
+                    }
+                    ProtoEvent::Display {
+                        index,
+                        count,
+                        display,
+                    } => {
+                        if let Some(displays) = displays.insert(index, count, display) {
+                            client_manager.set_displays(handle, displays);
+                        }
+                    }
+                    ProtoEvent::PlacementAck { time, result } => {
+                        let reply = match result {
+                            PlacementResult::Applied => PlacementReply::Applied,
+                            PlacementResult::Kept => PlacementReply::Kept,
+                            PlacementResult::Unknown => PlacementReply::Unknown,
+                        };
+                        log::info!("client {handle} was told about its place: {reply:?}");
+                        client_manager.set_placement_reply(handle, time, reply);
                     }
                     event => tx.send((handle, event)).expect("channel closed"),
                 }
@@ -363,6 +470,63 @@ async fn disconnect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lan_mouse_ipc::EdgeRange;
+
+    fn display(x: i32) -> DisplayGeometry {
+        DisplayGeometry {
+            x,
+            y: 0,
+            width: 100,
+            height: 100,
+        }
+    }
+
+    #[test]
+    fn placements_are_mirrored_and_repeated_a_few_times() {
+        let placement = |time| Placement {
+            pos: Position::Bottom,
+            range: EdgeRange::new(0., 0.5).unwrap(),
+            time,
+        };
+        let mut sender = PlacementSender::default();
+        assert!(sender.next(None).is_none());
+        for time in [1, 2] {
+            for _ in 0..MAX_PLACEMENT_ATTEMPTS {
+                let Some(ProtoEvent::Placement {
+                    pos,
+                    range,
+                    time: sent,
+                }) = sender.next(Some(placement(time)))
+                else {
+                    panic!("nothing sent");
+                };
+                assert!(matches!(pos, lan_mouse_proto::Position::Top));
+                assert_eq!((range, sent), (EdgeRange::new(0., 2.).unwrap(), time));
+            }
+            assert!(sender.next(Some(placement(time))).is_none());
+        }
+    }
+
+    #[test]
+    fn displays_are_reported_once_complete() {
+        let mut displays = PeerDisplays::default();
+        // out of order and duplicated
+        assert_eq!(displays.insert(1, 2, display(100)), None);
+        assert_eq!(displays.insert(1, 2, display(100)), None);
+        let both = Some(vec![display(0), display(100)]);
+        assert_eq!(displays.insert(0, 2, display(0)), both);
+        // sent again, one was moved
+        let moved = Some(vec![display(0), display(-100)]);
+        assert_eq!(displays.insert(1, 2, display(-100)), moved);
+    }
+
+    #[test]
+    fn a_changed_display_count_starts_over() {
+        let mut displays = PeerDisplays::default();
+        assert_eq!(displays.insert(0, 1, display(0)), Some(vec![display(0)]));
+        assert_eq!(displays.insert(1, 2, display(100)), None);
+        assert_eq!(displays.insert(0, 1, display(5)), Some(vec![display(5)]));
+    }
 
     #[test]
     fn retry_delay_grows_up_to_the_maximum() {

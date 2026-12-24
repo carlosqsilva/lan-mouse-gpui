@@ -5,8 +5,8 @@ use std::{net::IpAddr, time::Duration};
 use thiserror::Error;
 
 use lan_mouse_ipc::{
-    ClientHandle, ConnectionError, FrontendEvent, FrontendRequest, IpcError, Position,
-    connect_async, finish,
+    ClientHandle, ConnectionError, EdgeRange, FrontendEvent, FrontendRequest, InvalidEdgeRange,
+    IpcError, Position, connect_async, finish,
 };
 
 #[derive(Debug, Error)]
@@ -16,16 +16,18 @@ pub enum CliError {
     ServiceNotRunning(#[from] ConnectionError),
     #[error("error communicating with service: {0}")]
     Ipc(#[from] IpcError),
+    #[error(transparent)]
+    Range(#[from] InvalidEdgeRange),
 }
 
-#[derive(Parser, Clone, Debug, PartialEq, Eq)]
+#[derive(Parser, Clone, Debug, PartialEq)]
 #[command(name = "lan-mouse-cli", about = "LanMouse CLI interface")]
 pub struct CliArgs {
     #[command(subcommand)]
     command: CliSubcommand,
 }
 
-#[derive(Args, Clone, Debug, PartialEq, Eq)]
+#[derive(Args, Clone, Debug, PartialEq)]
 struct Client {
     #[arg(long)]
     hostname: Option<String>,
@@ -39,7 +41,7 @@ struct Client {
     leave_hook: Option<String>,
 }
 
-#[derive(Clone, Subcommand, Debug, PartialEq, Eq)]
+#[derive(Clone, Subcommand, Debug, PartialEq)]
 enum CliSubcommand {
     /// add a new client
     AddClient(Client),
@@ -60,6 +62,14 @@ enum CliSubcommand {
     SetPort { id: ClientHandle, port: u16 },
     /// set position
     SetPosition { id: ClientHandle, pos: Position },
+    /// set the part of the side the client is at, e.g. `0 0.5` for the
+    /// upper / left half. Can extend past 0 and 1 if the client is larger.
+    #[command(allow_negative_numbers = true)]
+    SetRange {
+        id: ClientHandle,
+        start: f64,
+        end: f64,
+    },
     /// set ips
     SetIps { id: ClientHandle, ips: Vec<IpAddr> },
     /// re-enable capture
@@ -131,7 +141,10 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
                     for (handle, config, state) in clients {
                         let host = config.hostname.unwrap_or("unknown".to_owned());
                         let port = config.port;
-                        let pos = config.pos;
+                        let pos = match config.range.is_full() {
+                            true => config.pos.to_string(),
+                            false => format!("{}, {}", config.pos, config.range),
+                        };
                         let active = state.active;
                         let ips = state.ips;
                         println!(
@@ -151,6 +164,10 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
         }
         CliSubcommand::SetPosition { id, pos } => {
             tx.request(FrontendRequest::UpdatePosition(id, pos)).await?
+        }
+        CliSubcommand::SetRange { id, start, end } => {
+            let range = EdgeRange::new(start, end)?;
+            tx.request(FrontendRequest::UpdateRange(id, range)).await?
         }
         CliSubcommand::SetIps { id, ips } => {
             tx.request(FrontendRequest::UpdateFixIps(id, ips)).await?

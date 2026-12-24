@@ -1,5 +1,8 @@
 use async_trait::async_trait;
-use input_event::Event;
+use input_event::{
+    Event,
+    geometry::{Display, EdgePoint},
+};
 
 use crate::error::EmulationError;
 
@@ -23,6 +26,13 @@ impl Emulation for DummyEmulation {
     ) -> Result<(), EmulationError> {
         log::info!("received event: ({client_handle}) {event}");
         Ok(())
+    }
+    async fn enter(&mut self, point: EdgePoint) -> Result<(), EmulationError> {
+        log::info!("entered: {point:?}");
+        Ok(())
+    }
+    fn displays(&self) -> Vec<Display> {
+        vec![]
     }
     async fn create(&mut self, _: EmulationHandle) {}
     async fn destroy(&mut self, _: EmulationHandle) {}

@@ -17,7 +17,7 @@ use toml;
 use toml_edit::{self, DocumentMut};
 
 use lan_mouse_cli::CliArgs;
-use lan_mouse_ipc::{DEFAULT_PORT, Position};
+use lan_mouse_ipc::{DEFAULT_PORT, DisplayGeometry, EdgeRange, Position};
 
 use input_event::scancode::{
     self,
@@ -72,9 +72,16 @@ struct TomlClient {
     ips: Option<Vec<IpAddr>>,
     port: Option<u16>,
     position: Option<Position>,
+    range: Option<EdgeRange>,
+    placed_at: Option<u64>,
     activate_on_startup: Option<bool>,
     enter_hook: Option<String>,
     leave_hook: Option<String>,
+    /// Remembered to show the name of the client.
+    fingerprint: Option<String>,
+    /// Remembered to show the client while it is not connected.
+    /// Last, as it is written as a table.
+    displays: Option<Vec<DisplayGeometry>>,
 }
 
 impl ConfigToml {
@@ -117,7 +124,7 @@ struct Args {
     command: Option<Command>,
 }
 
-#[derive(Subcommand, Clone, Debug, Eq, PartialEq)]
+#[derive(Subcommand, Clone, Debug, PartialEq)]
 pub enum Command {
     /// test input emulation
     TestEmulation(TestEmulationArgs),
@@ -224,9 +231,16 @@ pub struct ConfigClient {
     pub hostname: Option<String>,
     pub port: u16,
     pub pos: Position,
+    pub range: EdgeRange,
+    /// see [`lan_mouse_ipc::ClientConfig::placed_at`]
+    pub placed_at: u64,
     pub active: bool,
     pub enter_hook: Option<String>,
     pub leave_hook: Option<String>,
+    /// last known fingerprint
+    pub fingerprint: Option<String>,
+    /// last known displays, empty if unknown
+    pub displays: Vec<DisplayGeometry>,
 }
 
 impl From<TomlClient> for ConfigClient {
@@ -238,14 +252,22 @@ impl From<TomlClient> for ConfigClient {
         let ips = HashSet::from_iter(toml.ips.into_iter().flatten());
         let port = toml.port.unwrap_or(DEFAULT_PORT);
         let pos = toml.position.unwrap_or_default();
+        let range = toml.range.unwrap_or_default();
+        let placed_at = toml.placed_at.unwrap_or_default();
+        let fingerprint = toml.fingerprint;
+        let displays = toml.displays.unwrap_or_default();
         Self {
             ips,
             hostname,
             port,
             pos,
+            range,
+            placed_at,
             active,
             enter_hook,
             leave_hook,
+            fingerprint,
+            displays,
         }
     }
 }
@@ -263,7 +285,11 @@ impl From<ConfigClient> for TomlClient {
             Some(client.port)
         };
         let position = Some(client.pos);
+        let range = (!client.range.is_full()).then_some(client.range);
         let activate_on_startup = if client.active { Some(true) } else { None };
+        let placed_at = (client.placed_at != 0).then_some(client.placed_at);
+        let fingerprint = client.fingerprint;
+        let displays = (!client.displays.is_empty()).then_some(client.displays);
         let enter_hook = client.enter_hook;
         let leave_hook = client.leave_hook;
         Self {
@@ -272,9 +298,13 @@ impl From<ConfigClient> for TomlClient {
             ips,
             port,
             position,
+            range,
+            placed_at,
             activate_on_startup,
             enter_hook,
             leave_hook,
+            fingerprint,
+            displays,
         }
     }
 }
@@ -463,6 +493,22 @@ impl Config {
             Some(clients.into_iter().map(|c| c.into()).collect::<Vec<_>>());
     }
 
+    /// whether the given fingerprint and displays of each client are the ones in the config
+    pub fn has_peers<'a>(
+        &'a self,
+        peers: impl Iterator<Item = (Option<&'a str>, &'a [DisplayGeometry])>,
+    ) -> bool {
+        let clients = self.config_toml.as_ref().and_then(|c| c.clients.as_ref());
+        clients
+            .into_iter()
+            .flatten()
+            .map(|c| {
+                let displays = c.displays.as_deref().unwrap_or_default();
+                (c.fingerprint.as_deref(), displays)
+            })
+            .eq(peers)
+    }
+
     /// set authorized keys
     pub fn set_authorized_keys(&mut self, fingerprints: HashMap<String, String>) {
         if self.config_toml.is_none() {
@@ -541,5 +587,65 @@ impl Config {
         let _ = self.watch();
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client(toml: &str) -> ConfigClient {
+        toml::from_str::<TomlClient>(toml).unwrap().into()
+    }
+
+    #[test]
+    fn clients_occupy_the_entire_side_by_default() {
+        let client = client("position = \"left\"");
+        assert!(client.range.is_full());
+        // not written to configurations that don't use it
+        let saved = TomlClient::from(client);
+        assert_eq!((saved.range, saved.placed_at), (None, None));
+    }
+
+    #[test]
+    fn range_is_kept_when_saving() {
+        let client = client("range = [0, 0.5]");
+        let range = EdgeRange::new(0., 0.5).unwrap();
+        assert_eq!(client.range, range);
+        let saved = toml::to_string(&TomlClient::from(client)).unwrap();
+        assert_eq!(self::client(&saved).range, range);
+    }
+
+    #[test]
+    fn displays_are_kept_when_saving() {
+        let unknown = client("position = \"left\"");
+        assert_eq!(unknown.displays, []);
+        assert_eq!(TomlClient::from(unknown).displays, None);
+
+        let display = |x| DisplayGeometry {
+            x,
+            y: -200,
+            width: 1728,
+            height: 1117,
+        };
+        let mut known =
+            client("range = [-0.25, 1.5]\nplaced_at = 1700000000000\nenter_hook = \"true\"");
+        known.fingerprint = Some("aa:bb".into());
+        known.displays = vec![display(0), display(1728)];
+        let config = ConfigToml {
+            clients: Some(vec![known.into()]),
+            ..Default::default()
+        };
+        // the same functions as when writing and reading the file
+        let saved = toml_edit::ser::to_string_pretty(&config).unwrap();
+        assert_eq!(toml::from_str::<ConfigToml>(&saved).unwrap(), config);
+    }
+
+    #[test]
+    fn invalid_range_is_an_error() {
+        for range in ["[0.5, 0.5]", "[1.0, 2.0]", "[0.5]"] {
+            let toml = format!("range = {range}");
+            assert!(toml::from_str::<TomlClient>(&toml).is_err(), "{range}");
+        }
     }
 }

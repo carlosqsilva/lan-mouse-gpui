@@ -11,8 +11,8 @@ use std::{
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::*;
 use lan_mouse_ipc::{
-    ClientConfig, ClientHandle, ClientState, FrontendEvent, FrontendRequest, FrontendRequestWriter,
-    IpcError, Status, WindowIdentifier,
+    ClientConfig, ClientHandle, ClientState, DisplayGeometry, FrontendEvent, FrontendRequest,
+    FrontendRequestWriter, IpcError, Status, WindowIdentifier,
 };
 
 use crate::Service;
@@ -48,6 +48,8 @@ pub struct Daemon {
     /// the macOS permission to capture and emulate input
     pub accessibility: bool,
     pub clients: BTreeMap<ClientHandle, (ClientConfig, ClientState)>,
+    /// displays of this computer, empty until reported by the daemon
+    pub displays: Vec<DisplayGeometry>,
     /// `None` until reported by the daemon
     pub capture: Option<Status>,
     /// `None` until reported by the daemon
@@ -199,6 +201,13 @@ impl Daemon {
         self.request(FrontendRequest::Create);
     }
 
+    /// The name the user gave a device when allowing it to control this computer.
+    /// Known once this computer was connected to it.
+    pub fn given_name(&self, state: &ClientState) -> Option<&str> {
+        let name = self.authorized.get(state.fingerprint.as_ref()?)?.trim();
+        (!name.is_empty()).then_some(name)
+    }
+
     pub fn ignore_request(&mut self, fingerprint: &str) {
         self.requests.retain(|request| request != fingerprint);
         self.ignored.insert(fingerprint.to_owned());
@@ -277,6 +286,7 @@ impl Daemon {
                     .map(|(handle, config, state)| (handle, (config, state)))
                     .collect();
             }
+            FrontendEvent::Displays(displays) => self.displays = displays,
             FrontendEvent::CaptureStatus(status) => self.capture = Some(status),
             FrontendEvent::EmulationStatus(status) => self.emulation = Some(status),
             FrontendEvent::Error(error) => self.error = Some(error),
@@ -378,6 +388,24 @@ mod tests {
         // asks again after it was removed
         daemon.handle_event(FrontendEvent::AuthorizedUpdated(Default::default()));
         assert!(daemon.add_request("b".into()));
+    }
+
+    #[test]
+    fn given_names_are_found_by_fingerprint() {
+        let mut daemon = Daemon::default();
+        let mut state = lan_mouse_ipc::ClientState::default();
+        daemon.authorized = [("a", "laptop"), ("b", " ")]
+            .map(|(fingerprint, name)| (fingerprint.into(), name.into()))
+            .into();
+        for (fingerprint, name) in [
+            (None, None),
+            (Some("a"), Some("laptop")),
+            (Some("b"), None),
+            (Some("c"), None),
+        ] {
+            state.fingerprint = fingerprint.map(Into::into);
+            assert_eq!(daemon.given_name(&state), name);
+        }
     }
 
     #[test]

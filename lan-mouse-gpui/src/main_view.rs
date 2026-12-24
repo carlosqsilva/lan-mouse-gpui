@@ -10,6 +10,7 @@ use lan_mouse_ipc::{ClientHandle, Status};
 
 use crate::{
     access::{AllowedDevices, Requests},
+    arrangement::{Arrangement, DeviceClicked},
     client_row::ClientRow,
     daemon::Daemon,
 };
@@ -17,6 +18,7 @@ use crate::{
 pub struct MainView {
     daemon: Entity<Daemon>,
     rows: BTreeMap<ClientHandle, Entity<ClientRow>>,
+    arrangement: Entity<Arrangement>,
     requests: Entity<Requests>,
     allowed_devices: Entity<AllowedDevices>,
 }
@@ -34,8 +36,17 @@ impl MainView {
             this.update_rows(window, cx);
         })
         .detach();
+        let arrangement = cx.new(Arrangement::new);
+        cx.subscribe_in(&arrangement, window, |this, _, event, window, cx| {
+            let DeviceClicked(handle) = event;
+            if let Some(row) = this.rows.get(handle) {
+                row.update(cx, |row, cx| row.edit(window, cx));
+            }
+        })
+        .detach();
         let mut this = Self {
             daemon,
+            arrangement,
             rows: Default::default(),
             requests: cx.new(|cx| Requests::new(window, cx)),
             allowed_devices: cx.new(|cx| AllowedDevices::new(window, cx)),
@@ -199,6 +210,8 @@ impl Render for MainView {
                     cx,
                 )
             }))
+            // nothing to arrange yet
+            .children((!self.rows.is_empty()).then(|| self.arrangement.clone()))
             .child(
                 div()
                     .flex()

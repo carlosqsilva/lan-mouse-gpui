@@ -263,7 +263,7 @@ impl LanMouseListener {
     }
 }
 
-async fn peer_fingerprint(conn: &ArcConn) -> Option<String> {
+pub(crate) async fn peer_fingerprint(conn: &ArcConn) -> Option<String> {
     let conn: &DTLSConn = conn.as_any().downcast_ref().expect("dtls conn");
     let certs = conn.connection_state().await.peer_certificates;
     certs.first().map(|cert| crypto::generate_fingerprint(cert))
