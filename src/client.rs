@@ -50,6 +50,7 @@ impl ClientManager {
         let state = ClientState {
             active: config_client.active,
             ips: HashSet::from_iter(config.fix_ips.iter().cloned()),
+            displays: config_client.displays,
             ..Default::default()
         };
         let handle = self.add_client();
@@ -232,26 +233,23 @@ impl ClientManager {
         };
     }
 
-    /// update the position of the client
-    /// returns true, if a change in capture position is required (pos changed & client is active)
-    pub(crate) fn set_pos(&self, handle: ClientHandle, pos: Position) -> bool {
+    /// Update the position and the part of that side the client occupies.
+    /// Both at once, as the client could overlap others in between.
+    /// returns true, if a change of the capture is required (changed & client is active)
+    pub(crate) fn set_placement(
+        &self,
+        handle: ClientHandle,
+        pos: Position,
+        range: EdgeRange,
+    ) -> bool {
         match self.clients.borrow_mut().get_mut(handle as usize) {
-            Some((c, s)) if c.pos != pos => {
-                log::info!("update pos {handle} {} -> {}", c.pos, pos);
-                c.pos = pos;
-                s.active
-            }
-            _ => false,
-        }
-    }
-
-    /// update the part of the side the client occupies
-    /// returns true, if a change of the capture is required (range changed & client is active)
-    pub(crate) fn set_range(&self, handle: ClientHandle, range: EdgeRange) -> bool {
-        match self.clients.borrow_mut().get_mut(handle as usize) {
-            Some((c, s)) if c.range != range => {
-                log::info!("update range {handle} {} -> {range}", c.range);
-                c.range = range;
+            Some((c, s)) if (c.pos, c.range) != (pos, range) => {
+                log::info!(
+                    "update placement {handle}: {}, {} -> {pos}, {range}",
+                    c.pos,
+                    c.range
+                );
+                (c.pos, c.range) = (pos, range);
                 s.active
             }
             _ => false,
@@ -393,8 +391,7 @@ mod tests {
         let clients = ClientManager::default();
         let add = |pos, start, end| {
             let handle = clients.add_client();
-            clients.set_pos(handle, pos);
-            clients.set_range(handle, EdgeRange::new(start, end).unwrap());
+            clients.set_placement(handle, pos, EdgeRange::new(start, end).unwrap());
             clients.activate_client(handle);
             handle
         };
@@ -407,6 +404,20 @@ mod tests {
         assert_eq!(clients.overlapping(middle), [top, bottom]);
         clients.deactivate_client(top);
         assert_eq!(clients.overlapping(middle), [bottom]);
+    }
+
+    #[test]
+    fn only_active_clients_need_a_new_capture_when_moved() {
+        let clients = ClientManager::default();
+        let handle = clients.add_client();
+        let half = EdgeRange::new(0., 0.5).unwrap();
+        assert!(!clients.set_placement(handle, Position::Top, half));
+        assert_eq!(clients.get_pos(handle), Some((Position::Top, half)));
+
+        clients.activate_client(handle);
+        assert!(!clients.set_placement(handle, Position::Top, half));
+        assert!(clients.set_placement(handle, Position::Left, half));
+        assert!(clients.set_placement(handle, Position::Left, EdgeRange::FULL));
     }
 
     #[test]

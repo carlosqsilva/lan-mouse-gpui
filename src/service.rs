@@ -228,6 +228,7 @@ impl Service {
                             self.broadcast_client(handle);
                         }
                     }
+                    self.save_displays();
                 }
                 _ = self.config.changed() => self.handle_config_change(),
                 r = signal::ctrl_c() => break r.expect("failed to wait for CTRL+C"),
@@ -291,6 +292,10 @@ impl Service {
                 self.update_range(handle, range);
                 self.save_config();
             }
+            FrontendRequest::UpdatePlacement(handle, pos, range) => {
+                self.update_placement(handle, pos, range);
+                self.save_config();
+            }
             FrontendRequest::ResolveDns(handle) => self.resolve(handle),
             FrontendRequest::Sync => self.sync_frontend(),
             FrontendRequest::RemoveAuthorizedKey(key) => {
@@ -335,6 +340,7 @@ impl Service {
                 active: s.active,
                 enter_hook: c.cmd,
                 leave_hook: c.leave_cmd,
+                displays: s.displays,
             })
             .collect();
         self.config.set_clients(clients);
@@ -719,20 +725,33 @@ impl Service {
     }
 
     fn update_pos(&mut self, handle: ClientHandle, pos: Position) {
-        // update state in event input emulator & input capture
-        if self.client_manager.set_pos(handle, pos) {
+        if let Some((_, range)) = self.client_manager.get_pos(handle) {
+            self.update_placement(handle, pos, range);
+        }
+    }
+
+    fn update_range(&mut self, handle: ClientHandle, range: EdgeRange) {
+        if let Some((pos, _)) = self.client_manager.get_pos(handle) {
+            self.update_placement(handle, pos, range);
+        }
+    }
+
+    fn update_placement(&mut self, handle: ClientHandle, pos: Position, range: EdgeRange) {
+        // recreate the capture at the new place
+        if self.client_manager.set_placement(handle, pos, range) {
             self.deactivate_client(handle);
             self.activate_client(handle);
         }
         self.broadcast_client(handle);
     }
 
-    fn update_range(&mut self, handle: ClientHandle, range: EdgeRange) {
-        if self.client_manager.set_range(handle, range) {
-            self.deactivate_client(handle);
-            self.activate_client(handle);
+    /// Remembers the displays of clients, which they only report when connected.
+    fn save_displays(&mut self) {
+        let clients = self.client_manager.clients();
+        let displays = clients.iter().map(|(_, s)| s.displays.as_slice());
+        if !self.config.has_displays(displays) {
+            self.save_config();
         }
-        self.broadcast_client(handle);
     }
 
     fn update_enter_hook(&mut self, handle: ClientHandle, enter_hook: Option<String>) {

@@ -194,7 +194,7 @@ pub struct ClientState {
     pub peer_commit: Option<[u8; 8]>,
     /// why the last connection attempt failed, `None` once connected
     pub connect_error: Option<String>,
-    /// geometry of its displays, empty until it was connected once
+    /// last known geometry of its displays, empty until it was connected once
     /// or if the peer is on an older build
     pub displays: Vec<DisplayGeometry>,
 }
@@ -264,6 +264,9 @@ pub enum FrontendRequest {
     UpdatePosition(ClientHandle, Position),
     /// update the occupied part of the side
     UpdateRange(ClientHandle, EdgeRange),
+    /// Update the position and the occupied part of the side at once.
+    /// Otherwise, the client could overlap and thereby deactivate others in between.
+    UpdatePlacement(ClientHandle, Position, EdgeRange),
     /// update fix-ips
     UpdateFixIps(ClientHandle, Vec<IpAddr>),
     /// request reenabling input capture
