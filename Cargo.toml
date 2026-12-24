@@ -89,8 +89,8 @@ libei_emulation = ["input-event/libei", "input-emulation/libei"]
 [package.metadata.bundle]
 name = "Lan Mouse"
 # `cargo xtask bundle-macos` replaces it on macOS
-icon = ["resources/icons/hicolor/scalable/apps/de.feschber.LanMouse.svg"]
-identifier = "de.feschber.LanMouse"
+icon = ["resources/icons/hicolor/scalable/apps/carlosqsilva.LanMouse.svg"]
+identifier = "carlosqsilva.LanMouse"
 
 [package.metadata.bundle.osx]
 minimum_system_version = "11.0"

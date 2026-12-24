@@ -34,7 +34,7 @@ use daemon::{Daemon, NewRequest};
 use main_view::MainView;
 
 /// Must match the desktop file name for KDE to find the icon on Wayland.
-const APP_ID: &str = "de.feschber.LanMouse";
+const APP_ID: &str = "carlosqsilva.LanMouse";
 
 #[derive(Default)]
 enum MainWindow {

@@ -92,7 +92,7 @@ sudo cp -r resources/icons/hicolor /usr/local/share/icons
 
 # install desktop entry
 sudo mkdir -p /usr/local/share/applications
-sudo cp de.feschber.LanMouse.desktop /usr/local/share/applications
+sudo cp carlosqsilva.LanMouse.desktop /usr/local/share/applications
 
 # when using firewalld: install firewall rule
 sudo cp firewall/lan-mouse.xml /etc/firewalld/services
