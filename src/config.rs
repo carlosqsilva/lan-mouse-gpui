@@ -29,11 +29,11 @@ use shadow_rs::shadow;
 shadow!(build);
 
 /// Local build's 8-byte ASCII short commit hash, suitable for use
-/// in [`lan_mouse_proto::ProtoEvent::Hello`]. Pads with `'?'` if
-/// shadow_rs returns an unexpected length so the field is always
-/// well-formed on the wire.
+/// in [`lan_mouse_proto::ProtoEvent::Hello`]. Taken from the full hash,
+/// since `git` chooses the length of `SHORT_COMMIT`. Pads with `'?'` if
+/// the hash is missing so the field is always well-formed on the wire.
 pub fn local_commit() -> [u8; 8] {
-    let bytes = build::SHORT_COMMIT.as_bytes();
+    let bytes = build::COMMIT_HASH.as_bytes();
     let mut out = [b'?'; 8];
     let n = bytes.len().min(8);
     out[..n].copy_from_slice(&bytes[..n]);

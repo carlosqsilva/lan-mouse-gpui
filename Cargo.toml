@@ -37,7 +37,8 @@ codegen-units = 256
 incremental = true
 
 [build-dependencies]
-shadow-rs = "2.0.0"
+# without git2, which would link to libgit2; it runs `git` instead
+shadow-rs = { version = "2.0.0", default-features = false, features = ["build"] }
 
 [dependencies]
 input-event = { path = "input-event", version = "0.5.0" }
@@ -47,7 +48,6 @@ lan-mouse-cli = { path = "lan-mouse-cli", version = "0.3.0" }
 lan-mouse-gpui = { path = "lan-mouse-gpui", version = "0.1.0", optional = true }
 lan-mouse-ipc = { path = "lan-mouse-ipc", version = "0.5.0" }
 lan-mouse-proto = { path = "lan-mouse-proto", version = "0.4.0" }
-# without git2, which would link to libgit2; only the build script needs it
 shadow-rs = { version = "2.0.0", default-features = false }
 
 toml = "1.2"
