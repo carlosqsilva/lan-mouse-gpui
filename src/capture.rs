@@ -75,6 +75,8 @@ enum CaptureRequest {
     Release(Option<EdgePoint>),
     /// add a capture client
     Create(CaptureHandle, Position, EdgeRange, CaptureType),
+    /// move a capture client, see [`Capture::update`]
+    Update(CaptureHandle, Position, EdgeRange),
     /// destory a capture client
     Destroy(CaptureHandle),
     /// this device is now being controlled by another one or not anymore
@@ -105,6 +107,7 @@ impl Capture {
             captures: Default::default(),
             conn,
             controller: None,
+            deferred: Default::default(),
             enter_fraction: None,
             event_tx,
             request_rx,
@@ -146,6 +149,19 @@ impl Capture {
         let pos = to_capture_pos(pos);
         self.request_tx
             .send(CaptureRequest::Create(handle, pos, range, capture_type))
+            .expect("channel closed");
+    }
+
+    /// Move a capture client, if it exists. While it is entered, it only moves
+    /// to another side once it is left, as that would release the cursor.
+    pub(crate) fn update(
+        &self,
+        handle: CaptureHandle,
+        pos: lan_mouse_ipc::Position,
+        range: EdgeRange,
+    ) {
+        self.request_tx
+            .send(CaptureRequest::Update(handle, to_capture_pos(pos), range))
             .expect("channel closed");
     }
 
@@ -217,6 +233,8 @@ struct CaptureTask {
     conn: LanMouseConnection,
     /// the device that is currently controlling this one
     controller: Option<Controller>,
+    /// Where to move the active client once it is left.
+    deferred: Option<(CaptureHandle, Position, EdgeRange)>,
     /// where the active client was entered
     enter_fraction: Option<f64>,
     event_tx: Sender<ICaptureEvent>,
@@ -238,7 +256,25 @@ impl CaptureTask {
         self.captures.push((handle, pos, range, capture_type));
     }
 
+    /// returns whether there is such a capture
+    fn move_capture(&mut self, handle: CaptureHandle, pos: Position, range: EdgeRange) -> bool {
+        let capture = self.captures.iter_mut().find(|(h, ..)| *h == handle);
+        if let Some((_, p, r, _)) = capture {
+            (*p, *r) = (pos, range);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Moves the client that was entered when it should have been moved.
+    fn take_deferred(&mut self) -> Option<(CaptureHandle, Position, EdgeRange)> {
+        self.deferred
+            .take_if(|(handle, ..)| self.active_client != Some(*handle))
+    }
+
     fn remove_capture(&mut self, handle: CaptureHandle) {
+        self.deferred.take_if(|(h, ..)| *h == handle);
         self.captures.retain(|&(h, ..)| handle != h);
     }
 
@@ -291,6 +327,9 @@ impl CaptureTask {
                         CaptureRequest::Reenable => break,
                         CaptureRequest::Create(h, p, r, t) => self.add_capture(h, p, r, t),
                         CaptureRequest::SetController(pos) => self.controller = pos,
+                        CaptureRequest::Update(h, p, r) => {
+                            self.move_capture(h, p, r);
+                        }
                         CaptureRequest::Destroy(h) => self.remove_capture(h),
                         CaptureRequest::Connect(h) => self.conn.connect(h).await,
                         CaptureRequest::Release(_) => { /* nothing to do */ }
@@ -316,6 +355,11 @@ impl CaptureTask {
             ICaptureEvent::CaptureEnabled,
             ICaptureEvent::CaptureDisabled,
         );
+
+        /* nothing is entered yet */
+        if let Some((handle, pos, range)) = self.deferred.take() {
+            self.move_capture(handle, pos, range);
+        }
 
         /* create barriers for active clients */
         let r = self.create_captures(&mut capture).await;
@@ -351,6 +395,10 @@ impl CaptureTask {
         // report the current ones as well
         displays.mark_changed();
         loop {
+            if let Some((handle, pos, range)) = self.take_deferred() {
+                self.move_capture(handle, pos, range);
+                capture.update(handle, pos, range).await?;
+            }
             tokio::select! {
                 Ok(()) = displays.changed() => {
                     let displays = displays.borrow_and_update().clone();
@@ -404,6 +452,14 @@ impl CaptureTask {
                     CaptureRequest::Create(h, p, r, t) => {
                         self.add_capture(h, p, r, t);
                         capture.create(h, p, r).await?;
+                    }
+                    CaptureRequest::Update(h, p, r) => {
+                        self.deferred.take_if(|(handle, ..)| *handle == h);
+                        if self.active_client == Some(h) && self.get_pos(h) != p {
+                            self.deferred = Some((h, p, r));
+                        } else if self.move_capture(h, p, r) {
+                            capture.update(h, p, r).await?;
+                        }
                     }
                     CaptureRequest::Connect(h) => self.conn.connect(h).await,
                     CaptureRequest::Destroy(h) => {

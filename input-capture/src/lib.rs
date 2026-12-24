@@ -175,6 +175,22 @@ impl InputCapture {
         }
     }
 
+    /// Move the client with the given id. The barriers of the backend stay as
+    /// they are, if it remains at the same side, even while it is entered.
+    pub async fn update(
+        &mut self,
+        id: CaptureHandle,
+        pos: Position,
+        range: EdgeRange,
+    ) -> Result<(), CaptureError> {
+        if self.id_map.get(&id) == Some(&pos) {
+            self.exits.insert(id, pos, range);
+            return Ok(());
+        }
+        self.destroy(id).await?;
+        self.create(id, pos, range).await
+    }
+
     /// destroy the client with the given id, if it exists
     pub async fn destroy(&mut self, id: CaptureHandle) -> Result<(), CaptureError> {
         let pos = self
@@ -378,7 +394,12 @@ mod tests {
     use input_event::PointerEvent;
 
     /// backend replaying the given events
-    struct Replay(VecDeque<(Position, CaptureEvent)>);
+    #[derive(Default)]
+    struct Replay {
+        events: VecDeque<(Position, CaptureEvent)>,
+        /// sides that were created (`true`) or destroyed
+        barriers: Arc<Mutex<Vec<(Position, bool)>>>,
+    }
 
     impl Stream for Replay {
         type Item = Result<(Position, CaptureEvent), CaptureError>;
@@ -387,16 +408,18 @@ mod tests {
             mut self: std::pin::Pin<&mut Self>,
             _: &mut std::task::Context<'_>,
         ) -> Poll<Option<Self::Item>> {
-            Poll::Ready(self.0.pop_front().map(Ok))
+            Poll::Ready(self.events.pop_front().map(Ok))
         }
     }
 
     #[async_trait]
     impl Capture for Replay {
-        async fn create(&mut self, _: Position) -> Result<(), CaptureError> {
+        async fn create(&mut self, pos: Position) -> Result<(), CaptureError> {
+            self.barriers.lock().unwrap().push((pos, true));
             Ok(())
         }
-        async fn destroy(&mut self, _: Position) -> Result<(), CaptureError> {
+        async fn destroy(&mut self, pos: Position) -> Result<(), CaptureError> {
+            self.barriers.lock().unwrap().push((pos, false));
             Ok(())
         }
         async fn release(&mut self, _: Option<EdgePoint>) -> Result<(), CaptureError> {
@@ -421,7 +444,10 @@ mod tests {
     ) -> Vec<CaptureHandle> {
         let events = [(pos, CaptureEvent::Begin { fraction }), (pos, MOTION)];
         let mut capture = InputCapture::with_capture(
-            Box::new(Replay(events.into())),
+            Box::new(Replay {
+                events: events.into(),
+                ..Default::default()
+            }),
             Exits::default(),
             Displays::default(),
         );
@@ -479,6 +505,34 @@ mod tests {
             (2, Position::Left, (0.5, 1.)),
         ];
         assert_eq!(recipients(&clients, Position::Left, None), [2, 2]);
+    }
+
+    #[test]
+    fn moving_along_a_side_keeps_the_barriers() {
+        use Position::*;
+        let range = |start, end| EdgeRange::new(start, end).unwrap();
+        let backend = Replay::default();
+        let barriers = backend.barriers.clone();
+        let exits = Exits::default();
+        let mut capture =
+            InputCapture::with_capture(Box::new(backend), exits.clone(), Displays::default());
+        async {
+            capture.create(1, Left, range(0., 0.5)).await?;
+            capture.update(1, Left, range(0.5, 1.)).await?;
+            assert_eq!(exits.at(Left, Some(0.2)), []);
+            assert_eq!(exits.at(Left, Some(0.8)), [1]);
+            assert_eq!(*barriers.lock().unwrap(), [(Left, true)]);
+
+            capture.update(1, Top, range(0., 0.5)).await?;
+            assert_eq!(exits.at(Left, Some(0.8)), []);
+            assert_eq!(exits.at(Top, Some(0.2)), [1]);
+            let expected = [(Left, true), (Left, false), (Top, true)];
+            assert_eq!(*barriers.lock().unwrap(), expected);
+            Ok::<_, CaptureError>(())
+        }
+        .now_or_never()
+        .unwrap()
+        .unwrap();
     }
 
     #[test]

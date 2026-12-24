@@ -87,6 +87,8 @@ The arrangement in the window (`lan-mouse-gpui/src/arrangement`) only changes th
 the range of a client, there is no other saved position.
 
 The portal on KDE only accepts barriers along entire edges, so the capture is released again if the edge is crossed where no client is.
+KDE asks for permission for every new capture session, so the session is kept when clients change. Moving a client along
+its side doesn't change the barriers at all.
 
 If two devices are configured to control each other, returning to the controlling device
 also starts a capture for it on the controlled one. In this case `EnterAt` is left out,
@@ -118,8 +120,8 @@ the side of that client. This doesn't depend on the size of the displays.
   sender. The sender has to be a client of the receiver, which is found by its IP address.
 - If another active client is at that place, the receiver keeps its arrangement and tells the
   sender with the result `Kept`. No client is deactivated.
-- While the receiver controls the sender, the change is applied after leaving it, as recreating
-  the capture would release the cursor.
+- While the receiver controls the sender, the window shows the change immediately, but the client
+  is only captured at another side after leaving it, as changing that would release the cursor.
 - A change opens a connection. If that fails, it is sent once there is a connection, at the latest
   when the client connects to this device.
 - Versions without these messages skip them. `Placement` is sent at most five times per connection.

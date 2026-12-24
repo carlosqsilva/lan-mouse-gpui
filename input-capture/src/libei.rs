@@ -51,7 +51,8 @@ use super::{
 
 /* there is a bug in xdg-remote-desktop-portal-gnome / mutter that
  * prevents receiving further events after a session has been disabled once.
- * Therefore the session needs to be recreated when the barriers are updated */
+ * Therefore the session needs to be recreated there when the barriers are updated.
+ * Elsewhere it is kept, because KDE asks for permission for each new session. */
 
 /* mutter also kills the session whenever ei devices come and go, so there the
  * whole session has to be torn down and recreated on every device change.
@@ -72,7 +73,7 @@ fn restart_session_on_device_change() -> bool {
     }
 }
 
-/// events that necessitate restarting the capture session
+/// events that necessitate updating the barriers
 #[derive(Clone, Copy, Debug)]
 enum LibeiNotifyEvent {
     Create(Position),
@@ -235,10 +236,27 @@ async fn create_session(
         .await
 }
 
+type Eis = (ei::Context, Connection, EiConvertEventStream);
+
+/// A session the user gave permission for.
+struct PermittedSession {
+    session: Session<InputCapture>,
+    /// can only be set up once per session
+    eis: Option<Eis>,
+}
+
+impl PermittedSession {
+    async fn close(self) {
+        if let Err(e) = self.session.close().await {
+            log::warn!("session.close(): {e}");
+        }
+    }
+}
+
 async fn connect_to_eis(
     input_capture: &InputCapture,
     session: &Session<InputCapture>,
-) -> Result<(ei::Context, Connection, EiConvertEventStream), CaptureError> {
+) -> Result<Eis, CaptureError> {
     log::debug!("connect_to_eis");
     let fd = input_capture
         .connect_to_eis(session, Default::default())
@@ -258,8 +276,8 @@ async fn connect_to_eis(
 }
 
 async fn libei_event_handler(
-    mut ei_event_stream: EiConvertEventStream,
-    context: ei::Context,
+    ei_event_stream: &mut EiConvertEventStream,
+    context: &ei::Context,
     event_tx: Sender<(Position, CaptureEvent)>,
     release_session: Arc<Notify>,
     current_pos: Rc<Cell<Option<Position>>>,
@@ -271,7 +289,7 @@ async fn libei_event_handler(
             .ok_or(CaptureError::EndOfStream)??;
         log::trace!("from ei: {ei_event:?}");
         let client = current_pos.get();
-        handle_ei_event(ei_event, client, &context, &event_tx, &release_session).await?;
+        handle_ei_event(ei_event, client, context, &event_tx, &release_session).await?;
     }
 }
 
@@ -337,7 +355,7 @@ async fn do_capture(
     exits: Exits,
     report_displays: Displays,
 ) -> Result<(), CaptureError> {
-    let mut session = session.map(|s| s.0);
+    let mut session = session.map(|(session, _)| PermittedSession { session, eis: None });
 
     let input_capture = &input_capture;
     let mut active_clients: Vec<Position> = vec![];
@@ -377,19 +395,20 @@ async fn do_capture(
         };
 
         if !active_clients.is_empty() {
-            // create session
-            let mut session = match session.take() {
+            let mut current = match session.take() {
                 Some(s) => s,
-                None => {
-                    create_session(input_capture, window_identifier.clone())
+                None => PermittedSession {
+                    session: create_session(input_capture, window_identifier.clone())
                         .await?
-                        .0
-                }
+                        .0,
+                    eis: None,
+                },
             };
+            let reused = current.eis.is_some();
 
             let capture_session = do_capture_session(
                 input_capture,
-                &mut session,
+                &mut current,
                 &event_tx,
                 &active_clients,
                 &mut next_barrier_id,
@@ -398,21 +417,42 @@ async fn do_capture(
                 &exits,
                 &report_displays,
             );
+            // a session that fails to start must not wait for an update
+            let capture_session = async {
+                let result = capture_session.await;
+                cancel_update.cancel();
+                result
+            };
 
             let (capture_result, ()) = tokio::join!(capture_session, handle_session_update_request);
             log::debug!("capture session + session_update task done!");
 
             // disable capture
             log::debug!("disabling input capture");
-            if let Err(e) = input_capture.disable(&session, Default::default()).await {
+            if let Err(e) = input_capture
+                .disable(&current.session, Default::default())
+                .await
+            {
                 log::warn!("input_capture.disable(&session) {e}");
             }
-            if let Err(e) = session.close().await {
-                log::warn!("session.close(): {e}");
+
+            // only the barriers have to be updated
+            let keep = capture_result.is_ok()
+                && !*RESTART_SESSION_ON_DEVICE_CHANGE
+                && !cancellation_token.is_cancelled()
+                && (capture_event_occured.is_some() || zones_have_changed);
+            if keep {
+                session = Some(current);
+            } else {
+                current.close().await;
             }
 
-            // propagate error from capture session
-            capture_result?;
+            match capture_result {
+                // it may have been closed in the meantime
+                Err(e) if reused => log::warn!("capture session failed, creating a new one: {e}"),
+                // propagate error from capture session
+                result => result?,
+            }
         } else {
             handle_session_update_request.await;
         }
@@ -427,6 +467,9 @@ async fn do_capture(
 
         // break
         if cancellation_token.is_cancelled() {
+            if let Some(session) = session.take() {
+                session.close().await;
+            }
             break Ok(());
         }
     }
@@ -435,7 +478,7 @@ async fn do_capture(
 #[allow(clippy::too_many_arguments)]
 async fn do_capture_session(
     input_capture: &InputCapture,
-    session: &mut Session<InputCapture>,
+    session: &mut PermittedSession,
     event_tx: &Sender<(Position, CaptureEvent)>,
     active_clients: &[Position],
     next_barrier_id: &mut NonZeroU32,
@@ -449,7 +492,13 @@ async fn do_capture_session(
     let current_pos = Rc::new(Cell::new(None));
 
     // connect to eis server
-    let (context, _conn, ei_event_stream) = connect_to_eis(input_capture, session).await?;
+    let PermittedSession { session, eis } = session;
+    let session = &*session;
+    let (context, _conn, ei_event_stream) = match eis {
+        Some(eis) => eis,
+        None => eis.insert(connect_to_eis(input_capture, session).await?),
+    };
+    let context = &*context;
 
     // set barriers
     let (barriers, pos_for_barrier_id, displays) =
