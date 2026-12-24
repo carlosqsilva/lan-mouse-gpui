@@ -498,7 +498,7 @@ fn port_error_text(error: PortError, current: u16) -> String {
 }
 
 /// Two lines of equal length, to make comparing easier.
-fn fingerprint_text(fingerprint: &str, cx: &App) -> Div {
+pub fn fingerprint_text(fingerprint: &str, cx: &App) -> Div {
     let bytes: Vec<_> = fingerprint.split(':').collect();
     div()
         .text_size(px(12.))

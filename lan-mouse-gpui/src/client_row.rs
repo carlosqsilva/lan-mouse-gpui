@@ -9,6 +9,7 @@ use lan_mouse_ipc::{
 };
 
 use crate::{
+    access::fingerprint_text,
     controls::{
         Button, ICON, Icon, Marker, Radio, Switch, TextField, field_error, status_line,
         warning_icon,
@@ -243,7 +244,7 @@ impl ClientRow {
             .pr(px(14.))
             .pt(px(4.))
             .pb(px(12.))
-            .children(self.render_advice(status, &name, &style))
+            .children(self.render_advice(status, &name, &style, cx))
             .child(field("Hostname").child(hostname))
             .child(
                 field("Port").child(
@@ -264,15 +265,36 @@ impl ClientRow {
         status: &ClientStatus,
         name: &str,
         style: &PlatformStyle,
-    ) -> Option<impl IntoElement> {
-        #[cfg(not(target_os = "macos"))]
-        let settings: Option<Button> = None;
-        #[cfg(target_os = "macos")]
-        let mut settings = None;
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let handle = self.handle;
+        let mut button = None;
+        let mut details = None;
         let advice = match status {
             ClientStatus::EmulationDisabled => {
                 format!(
                     "Input emulation is off there. Open Lan Mouse on {name} and choose Try Again."
+                )
+            }
+            ClientStatus::UnexpectedDevice(fingerprint) => {
+                details = Some(fingerprint_text(fingerprint, cx));
+                let fingerprint = fingerprint.clone();
+                button = Some(
+                    Button::new(("trust", handle), "Trust new fingerprint")
+                        .accessibility_label(format!("Trust new fingerprint of {name}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let fingerprint = fingerprint.clone();
+                            this.request(
+                                FrontendRequest::TrustFingerprint(handle, fingerprint),
+                                cx,
+                            );
+                        })),
+                );
+                format!(
+                    "The fingerprint of {name} changed. That is normal if Lan Mouse was set up \
+                     again there. Otherwise, another device may pretend to be {name} to see what \
+                     you type. Trust it only if this matches the fingerprint shown in Lan Mouse \
+                     on that device:"
                 )
             }
             // the device answered, so it is neither off nor blocked
@@ -286,11 +308,10 @@ impl ClientRow {
                 };
                 #[cfg(target_os = "macos")]
                 if style.is_macos() {
-                    settings = Some(
-                        Button::new(("local-network", self.handle), "Open System Settings")
-                            .on_click(|_, _, _| {
-                                crate::macos_accessibility::open_privacy_settings()
-                            }),
+                    button = Some(
+                        Button::new(("local-network", handle), "Open System Settings").on_click(
+                            |_, _, _| crate::macos_accessibility::open_privacy_settings(),
+                        ),
                     );
                 }
                 format!(
@@ -310,7 +331,8 @@ impl ClientRow {
                 .pl(px(28.))
                 .pb(px(5.))
                 .child(div().w_full().child(advice))
-                .children(settings),
+                .children(details)
+                .children(button),
         )
     }
 }
@@ -431,6 +453,8 @@ enum ClientStatus {
     Resolving,
     NoAddress,
     Failed(String),
+    /// a device with this fingerprint answered instead of the known one
+    UnexpectedDevice(String),
     EmulationDisabled,
     Connected,
     /// connects once the cursor reaches the screen edge
@@ -450,6 +474,8 @@ impl ClientStatus {
             Self::Resolving
         } else if config.hostname.is_some() && state.ips.is_empty() {
             Self::NoAddress
+        } else if let Some(fingerprint) = &state.new_fingerprint {
+            Self::UnexpectedDevice(fingerprint.clone())
         } else if let Some(error) = &state.connect_error {
             Self::Failed(error.clone())
         } else {
@@ -461,7 +487,10 @@ impl ClientStatus {
         match self {
             Self::Connected => Marker::Connected,
             Self::Off | Self::Resolving | Self::Ready => Marker::Idle,
-            Self::NoAddress | Self::Failed(_) | Self::EmulationDisabled => Marker::Problem,
+            Self::NoAddress
+            | Self::Failed(_)
+            | Self::UnexpectedDevice(_)
+            | Self::EmulationDisabled => Marker::Problem,
         }
     }
 
@@ -472,6 +501,7 @@ impl ClientStatus {
             Self::Resolving => "Looking up the address…".into(),
             Self::NoAddress => "No device found with this name".into(),
             Self::Failed(_) => "Can’t reach this device".into(),
+            Self::UnexpectedDevice(_) => "Not connected: its fingerprint changed".into(),
             Self::EmulationDisabled => "Connected, but not accepting input".into(),
             Self::Connected => "Connected".into(),
             Self::Ready => format!("Ready: move the cursor past the {pos} edge"),
@@ -570,6 +600,12 @@ mod tests {
         assert_eq!(status(&state), ClientStatus::Ready);
         state.connect_error = Some("timed out".into());
         assert_eq!(status(&state), ClientStatus::Failed("timed out".into()));
+        state.new_fingerprint = Some("aa:bb".into());
+        assert_eq!(
+            status(&state),
+            ClientStatus::UnexpectedDevice("aa:bb".into())
+        );
+        assert!(has_problem(&config, &state));
         state.active_addr = Some(([192, 168, 0, 2], DEFAULT_PORT).into());
         assert_eq!(status(&state), ClientStatus::EmulationDisabled);
         state.alive = true;

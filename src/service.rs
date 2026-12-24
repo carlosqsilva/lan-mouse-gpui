@@ -303,6 +303,10 @@ impl Service {
                 self.remove_authorized_key(key);
                 self.save_config();
             }
+            FrontendRequest::TrustFingerprint(handle, fingerprint) => {
+                self.trust_fingerprint(handle, fingerprint);
+                self.save_config();
+            }
             FrontendRequest::UpdateEnterHook(handle, enter_hook) => {
                 self.update_enter_hook(handle, enter_hook)
             }
@@ -800,6 +804,14 @@ impl Service {
             self.capture.update(handle, pos, range);
         }
         self.broadcast_client(handle);
+    }
+
+    fn trust_fingerprint(&mut self, handle: ClientHandle, fingerprint: String) {
+        log::info!("client {handle}: trusting {fingerprint}");
+        self.client_manager.trust_fingerprint(handle, fingerprint);
+        if self.client_manager.active_clients().contains(&handle) {
+            self.capture.connect(handle);
+        }
     }
 
     /// Remembers what is only known about clients while they are connected.
