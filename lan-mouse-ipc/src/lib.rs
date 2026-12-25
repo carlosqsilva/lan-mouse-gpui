@@ -175,7 +175,7 @@ pub struct ClientConfig {
     pub cmd: Option<String>,
     /// leave hook
     pub leave_cmd: Option<String>,
-    /// Whether to share copied text and images, in both directions, when
+    /// Whether to share copied text, images and files, in both directions, when
     /// entering and leaving it.
     #[serde(default)]
     pub clipboard: bool,

@@ -16,8 +16,11 @@ use num_enum::{IntoPrimitive, TryFromPrimitive};
 
 use crate::{EventType, ProtoEvent, ProtocolError};
 
-/// Larger contents can't be sent.
+/// Larger texts and images can't be sent.
 pub const MAX_CLIPBOARD_SIZE: usize = 16 * 1024 * 1024;
+
+/// Includes the names of the files.
+const MAX_FILES_SIZE: usize = 100 * 1024 * 1024;
 
 /// [`ClipboardSender::handle_timeout`] has to be called after this time.
 pub const CLIPBOARD_RETRY_DELAY: Duration = Duration::from_millis(250);
@@ -30,7 +33,7 @@ const MAX_TIMEOUTS_ANSWERED: u32 = 20;
 
 /// Parts that are sent without a response. Must be at most the number of bits
 /// in a [`ProtoEvent::ClipboardAck`].
-const WINDOW: usize = 32;
+const WINDOW: usize = 64;
 
 /// A part is lost if this many sent after it have arrived. Not immediately, as
 /// the order can change.
@@ -48,6 +51,19 @@ pub enum ClipboardKind {
     /// encoded as UTF-8
     Text,
     Png,
+    /// for each file the length of its name: u16, its size: u32, its name encoded
+    /// as UTF-8 and its contents
+    Files,
+}
+
+impl ClipboardKind {
+    /// Larger contents can't be sent.
+    pub const fn max_size(self) -> usize {
+        match self {
+            Self::Text | Self::Png => MAX_CLIPBOARD_SIZE,
+            Self::Files => MAX_FILES_SIZE,
+        }
+    }
 }
 
 /// A part of the contents of the clipboard.
@@ -93,14 +109,15 @@ impl ClipboardPart {
         let (&kind, rest) = rest.split_first()?;
         let (size, rest) = rest.split_first_chunk()?;
         let (index, data) = rest.split_first_chunk()?;
+        let kind: ClipboardKind = kind.try_into().ok()?;
         let size = u32::from_be_bytes(*size) as usize;
         let index = u32::from_be_bytes(*index) as usize;
-        let is_valid = size <= MAX_CLIPBOARD_SIZE
+        let is_valid = size <= kind.max_size()
             && index < part_count(size)
             && data.len() == part_range(index, size).len();
         is_valid.then_some(Self {
             id: u32::from_be_bytes(*id),
-            kind: kind.try_into().ok()?,
+            kind,
             size,
             index,
             data: data.to_vec(),
@@ -151,13 +168,13 @@ struct Sent {
 
 impl ClipboardSender {
     /// Replaces what is currently sent. Fails if it is empty or larger than
-    /// [`MAX_CLIPBOARD_SIZE`].
+    /// [`ClipboardKind::max_size`].
     pub fn start(
         &mut self,
         kind: ClipboardKind,
         data: Vec<u8>,
     ) -> Result<Vec<Vec<u8>>, ProtocolError> {
-        if data.is_empty() || data.len() > MAX_CLIPBOARD_SIZE {
+        if data.is_empty() || data.len() > kind.max_size() {
             return Err(ProtocolError::InvalidClipboardSize(data.len()));
         }
         self.last_id = self.last_id.wrapping_add(1);
@@ -566,7 +583,7 @@ mod tests {
     fn invalid_acknowledgements_are_ignored() {
         let mut sender = ClipboardSender::default();
         sender.start(Text, vec![b'a']).unwrap();
-        sender.start(Text, vec![b'b'; 100 * PART_SIZE]).unwrap();
+        sender.start(Text, vec![b'b'; 200 * PART_SIZE]).unwrap();
         let ack = |id, index, base, received| ProtoEvent::ClipboardAck {
             id,
             index,
@@ -601,7 +618,7 @@ mod tests {
         }
         // kind, size, index
         for (offset, bytes) in [
-            (5, &[2u8][..]),
+            (5, &[3u8][..]),
             (6, &0u32.to_be_bytes()),
             (6, &(MAX_CLIPBOARD_SIZE as u32 + 1).to_be_bytes()),
             (6, &u32::MAX.to_be_bytes()),
@@ -612,6 +629,15 @@ mod tests {
             let mut invalid = valid.clone();
             invalid[offset..offset + bytes.len()].copy_from_slice(bytes);
             assert!(ClipboardPart::decode(&invalid).unwrap().is_err());
+        }
+        // files can be larger
+        let mut files = valid.clone();
+        files[5] = ClipboardKind::Files as u8;
+        files[13] = 0;
+        files.resize(HEADER_SIZE + PART_SIZE, 0);
+        for (size, is_valid) in [(MAX_FILES_SIZE, true), (MAX_FILES_SIZE + 1, false)] {
+            files[6..10].copy_from_slice(&(size as u32).to_be_bytes());
+            assert_eq!(ClipboardPart::decode(&files).unwrap().is_ok(), is_valid);
         }
         assert!(ClipboardPart::decode(&[]).is_none());
         assert!(ClipboardPart::decode(&[EventType::Ping as u8]).is_none());

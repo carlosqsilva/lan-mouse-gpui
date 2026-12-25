@@ -1,4 +1,4 @@
-//! Access to text and images in the clipboard.
+//! Access to text, images and files in the clipboard.
 //!
 //! Contents marked as secret by a password manager are never returned, and
 //! contents must never be logged.
@@ -117,8 +117,8 @@ impl Clipboard {
         self.backend.change()
     }
 
-    /// Returns what is in the clipboard. If there is both, text is preferred to
-    /// an image. `None` if it is empty, contains something else or was marked as
+    /// Returns what is in the clipboard. If there are several, files are
+    /// preferred to text, and text to an image. `None` if it is empty, contains something else or was marked as
     /// secret by a password manager.
     pub async fn read(&mut self) -> Result<Option<Content>, ClipboardError> {
         with_timeout(self.backend.read()).await

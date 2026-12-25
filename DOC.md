@@ -164,15 +164,20 @@ controlling device little it couldn't do before, as it can already type and past
 
 - After entering a client, the contents are sent if they changed since the last time.
 - After leaving it, only what was copied there in the meantime is sent back. For this, the client
-  remembers what it had when it was entered. Otherwise, its old contents would replace e.g. copied
-  files or a password on the controlling device, which are not sent.
+  remembers what it had when it was entered. Otherwise, its old contents would replace e.g. a
+  copied folder or a password on the controlling device, which are not sent.
 - The clipboard is not accessed on any device unless the setting is enabled.
 - The contents are only read again if something was copied since. macOS counts the changes, on
   Wayland they are watched in the background.
-- Only text and images are sent, up to 16 MiB. Text is preferred if there is both. Images are sent
-  as PNG. macOS converts TIFF, which is the only format of some apps.
-- They are split into parts of 1 KiB, as larger packets could be fragmented
-  (`lan-mouse-proto/src/clipboard.rs`). At most 32 parts are sent without a response, so that
+- Text and images are sent, up to 16 MiB, and files up to 100 MiB. If there are several, files are
+  preferred to text, and text to images. Images are sent as PNG. macOS converts TIFF, which is the
+  only format of some apps.
+- The clipboard only contains the paths of files, so their names and contents are sent
+  (`src/clipboard/files.rs`). Nothing is sent if one of them is a folder. The receiver stores them in
+  a folder in the cache of the user and copies those paths. It keeps the last two sets of files, as
+  the older one could still be pasted while the next one arrives.
+- Contents are split into parts of 1 KiB, as larger packets could be fragmented
+  (`lan-mouse-proto/src/clipboard.rs`). At most 64 parts are sent without a response, so that
   input events, which use the same connection, are not delayed.
 - `ClipboardAck` has the `index` of the part it responds to. All parts before `base` have arrived,
   and `received` has a bit for each one from there on. A part is repeated if three that were sent

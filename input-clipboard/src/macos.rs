@@ -1,10 +1,10 @@
 use async_trait::async_trait;
-use objc2::rc::autoreleasepool;
+use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypePNG,
-    NSPasteboardTypeString, NSPasteboardTypeTIFF,
+    NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypeFileURL,
+    NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
 };
-use objc2_foundation::{NSData, NSDictionary, NSString, ns_string};
+use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSURL, ns_string};
 use tokio::task::spawn_blocking;
 
 use crate::{Backend, Content, MAX_SIZE, error::ClipboardError};
@@ -36,7 +36,10 @@ fn read() -> Result<Option<Content>, ClipboardError> {
         log::debug!("ignoring secret in the clipboard");
         return Ok(None);
     }
-    let content = read_text(&pasteboard).or_else(|| read_png(&pasteboard));
+    // files are also provided as text, which contains their names
+    let content = read_files(&pasteboard)
+        .or_else(|| read_text(&pasteboard))
+        .or_else(|| read_png(&pasteboard));
     // A password could have been copied since checking the types above.
     if pasteboard.changeCount() != change && is_secret(&pasteboard) {
         return Ok(None);
@@ -45,6 +48,21 @@ fn read() -> Result<Option<Content>, ClipboardError> {
         Some(content) if content.size() > MAX_SIZE => Err(ClipboardError::TooLarge),
         content => Ok(content),
     }
+}
+
+fn read_files(pasteboard: &NSPasteboard) -> Option<Content> {
+    // SAFETY: a constant that is always defined by AppKit
+    let url_type = unsafe { NSPasteboardTypeFileURL };
+    let paths: Vec<_> = pasteboard
+        .pasteboardItems()?
+        .iter()
+        .filter_map(|item| {
+            let url = NSURL::URLWithString(&*item.stringForType(url_type)?)?;
+            // it may refer to the file by a number instead
+            Some(url.filePathURL()?.path()?.to_string().into())
+        })
+        .collect();
+    (!paths.is_empty()).then_some(Content::Files(paths))
 }
 
 fn read_text(pasteboard: &NSPasteboard) -> Option<Content> {
@@ -77,6 +95,14 @@ fn write(content: &Content) -> Result<(), ClipboardError> {
     let (text_type, png_type) = unsafe { (NSPasteboardTypeString, NSPasteboardTypePNG) };
     let accepted = match content {
         Content::Text(text) => pasteboard.setString_forType(&NSString::from_str(text), text_type),
+        Content::Files(paths) => {
+            let urls: Vec<_> = paths
+                .iter()
+                .map(|path| NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy())))
+                .map(ProtocolObject::from_retained)
+                .collect();
+            pasteboard.writeObjects(&NSArray::from_retained_slice(&urls))
+        }
         Content::Png(png) => pasteboard.setData_forType(Some(&NSData::with_bytes(png)), png_type),
     };
     match accepted {
