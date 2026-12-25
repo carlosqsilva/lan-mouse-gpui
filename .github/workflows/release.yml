@@ -21,9 +21,11 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # only tags get the full optimizations, without LTO the final link is much faster
-  CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/') && 'thin' || 'false' }}
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '16' }}
+
+# a newer push replaces a running release of the same branch, manual runs are never cancelled
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   linux:
@@ -54,6 +56,11 @@ jobs:
     - name: Install cargo bundle
       run: cargo install --locked cargo-bundle
     - name: Build
+      # not for the whole workflow, or tags could not use the cache of `main`
+      env:
+        # only tags get the full optimizations, without LTO the final link is much faster
+        CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/') && 'thin' || 'false' }}
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '16' }}
       # builds the binary as well
       run: |
         cargo bundle --release --format appimage
@@ -87,6 +94,11 @@ jobs:
     - name: Install cargo bundle
       run: cargo install --locked cargo-bundle
     - name: Bundle
+      # not for the whole workflow, or tags could not use the cache of `main`
+      env:
+        # only tags get the full optimizations, without LTO the final link is much faster
+        CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/') && 'thin' || 'false' }}
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '16' }}
       run: cargo xtask bundle-macos --release
     - name: Check bundle
       run: |

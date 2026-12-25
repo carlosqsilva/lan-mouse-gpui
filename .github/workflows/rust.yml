@@ -3,8 +3,20 @@ name: Rust
 on:
   push:
     branches: [ "main" ]
+    # not part of the app
+    paths-ignore:
+      - "**.md"
+      - "screenshots/**"
+      - "install.sh"
+      - "Justfile"
   pull_request:
     branches: [ "main" ]
+    # not part of the app
+    paths-ignore:
+      - "**.md"
+      - "screenshots/**"
+      - "install.sh"
+      - "Justfile"
 
 env:
   CARGO_TERM_COLOR: always
@@ -28,9 +40,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
+        # macOS runners are scarce, the release workflow needs them for pushes
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
         job:
           - clippy
           - test
