@@ -1,4 +1,4 @@
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgAction, Args, Parser, Subcommand};
 use futures::StreamExt;
 
 use std::{net::IpAddr, time::Duration};
@@ -39,6 +39,9 @@ struct Client {
     enter_hook: Option<String>,
     #[arg(long)]
     leave_hook: Option<String>,
+    /// share the text in the clipboard
+    #[arg(long)]
+    clipboard: bool,
 }
 
 #[derive(Clone, Subcommand, Debug, PartialEq)]
@@ -72,6 +75,13 @@ enum CliSubcommand {
     },
     /// set ips
     SetIps { id: ClientHandle, ips: Vec<IpAddr> },
+    /// Share the text in the clipboard when entering and leaving the client:
+    /// `true` or `false`
+    SetClipboard {
+        id: ClientHandle,
+        #[arg(action = ArgAction::Set)]
+        enabled: bool,
+    },
     /// re-enable capture
     EnableCapture,
     /// re-enable emulation
@@ -107,6 +117,7 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
             ips,
             enter_hook,
             leave_hook,
+            clipboard,
         }) => {
             tx.request(FrontendRequest::Create).await?;
             while let Some(e) = rx.next().await {
@@ -131,6 +142,10 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
                         tx.request(FrontendRequest::UpdateLeaveHook(handle, Some(leave_hook)))
                             .await?;
                     }
+                    if clipboard {
+                        tx.request(FrontendRequest::UpdateClipboard(handle, true))
+                            .await?;
+                    }
                     break;
                 }
             }
@@ -153,8 +168,9 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
                         };
                         let active = state.active;
                         let ips = state.ips;
+                        let clipboard = config.clipboard;
                         println!(
-                            "id {handle}: {host}:{port} ({pos}) active: {active}, ips: {ips:?}"
+                            "id {handle}: {host}:{port} ({pos}) active: {active}, clipboard: {clipboard}, ips: {ips:?}"
                         );
                         if let Some(fingerprint) = state.new_fingerprint {
                             println!("    not connected, its fingerprint changed: {fingerprint}");
@@ -180,6 +196,10 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
         }
         CliSubcommand::SetIps { id, ips } => {
             tx.request(FrontendRequest::UpdateFixIps(id, ips)).await?
+        }
+        CliSubcommand::SetClipboard { id, enabled } => {
+            tx.request(FrontendRequest::UpdateClipboard(id, enabled))
+                .await?
         }
         CliSubcommand::EnableCapture => tx.request(FrontendRequest::EnableCapture).await?,
         CliSubcommand::EnableEmulation => tx.request(FrontendRequest::EnableEmulation).await?,

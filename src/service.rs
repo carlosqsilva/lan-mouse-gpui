@@ -317,6 +317,11 @@ impl Service {
             FrontendRequest::UpdateLeaveHook(handle, leave_hook) => {
                 self.update_leave_hook(handle, leave_hook)
             }
+            FrontendRequest::UpdateClipboard(handle, clipboard) => {
+                self.client_manager.set_clipboard(handle, clipboard);
+                self.broadcast_client(handle);
+                self.save_config();
+            }
             FrontendRequest::SaveConfiguration => self.save_config(),
             FrontendRequest::WindowIdentifier(handle) => {
                 log::info!("window identifier: {handle:?}");
@@ -352,6 +357,7 @@ impl Service {
                 active: s.active,
                 enter_hook: c.cmd,
                 leave_hook: c.leave_cmd,
+                clipboard: c.clipboard,
                 displays: s.displays,
                 fingerprint: s.fingerprint,
             })

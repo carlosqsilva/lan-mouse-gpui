@@ -79,6 +79,7 @@ struct TomlClient {
     activate_on_startup: Option<bool>,
     enter_hook: Option<String>,
     leave_hook: Option<String>,
+    clipboard: Option<bool>,
     /// Remembered to show the name of the client.
     fingerprint: Option<String>,
     /// Remembered to show the client while it is not connected.
@@ -243,6 +244,8 @@ pub struct ConfigClient {
     pub active: bool,
     pub enter_hook: Option<String>,
     pub leave_hook: Option<String>,
+    /// see [`lan_mouse_ipc::ClientConfig::clipboard`]
+    pub clipboard: bool,
     /// last known fingerprint
     pub fingerprint: Option<String>,
     /// last known displays, empty if unknown
@@ -254,6 +257,7 @@ impl From<TomlClient> for ConfigClient {
         let active = toml.activate_on_startup.unwrap_or(false);
         let enter_hook = toml.enter_hook;
         let leave_hook = toml.leave_hook;
+        let clipboard = toml.clipboard.unwrap_or(false);
         let hostname = toml.hostname;
         let ips = HashSet::from_iter(toml.ips.into_iter().flatten());
         let port = toml.port.unwrap_or(DEFAULT_PORT);
@@ -276,6 +280,7 @@ impl From<TomlClient> for ConfigClient {
             active,
             enter_hook,
             leave_hook,
+            clipboard,
             fingerprint,
             displays,
         }
@@ -304,6 +309,7 @@ impl From<ConfigClient> for TomlClient {
         let displays = (!client.displays.is_empty()).then_some(client.displays);
         let enter_hook = client.enter_hook;
         let leave_hook = client.leave_hook;
+        let clipboard = client.clipboard.then_some(true);
         Self {
             hostname,
             host_name,
@@ -317,6 +323,7 @@ impl From<ConfigClient> for TomlClient {
             activate_on_startup,
             enter_hook,
             leave_hook,
+            clipboard,
             fingerprint,
             displays,
         }
@@ -628,6 +635,17 @@ mod tests {
         assert_eq!(client.range, range);
         let saved = toml::to_string(&TomlClient::from(client)).unwrap();
         assert_eq!(self::client(&saved).range, range);
+    }
+
+    #[test]
+    fn the_clipboard_is_only_shared_if_enabled() {
+        let default = client("position = \"left\"");
+        assert!(!default.clipboard);
+        assert_eq!(TomlClient::from(default).clipboard, None);
+
+        let enabled = client("clipboard = true");
+        assert!(enabled.clipboard);
+        assert_eq!(TomlClient::from(enabled).clipboard, Some(true));
     }
 
     #[test]
