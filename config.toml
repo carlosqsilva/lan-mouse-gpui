@@ -37,3 +37,6 @@ enter_hook = "notify-send 'entered thorium'"
 # optional shell command run via `sh -c` when capture for this client is
 # released (release_bind chord, peer Leave, or `cli deactivate`)
 leave_hook = "notify-send 'left thorium'"
+# optional: share copied text, images and files with this client when the cursor
+# enters and leaves it (defaults to false)
+clipboard = true

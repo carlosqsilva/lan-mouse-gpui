@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "input-capture",
+    "input-clipboard",
     "input-emulation",
     "input-event",
     "lan-mouse-ipc",
@@ -44,10 +45,11 @@ shadow-rs = { version = "2.0.0", default-features = false, features = ["build"] 
 input-event = { path = "input-event", version = "0.5.0" }
 input-emulation = { path = "input-emulation", version = "0.5.0", default-features = false }
 input-capture = { path = "input-capture", version = "0.5.0", default-features = false }
+input-clipboard = { path = "input-clipboard", version = "0.1.0", default-features = false }
 lan-mouse-cli = { path = "lan-mouse-cli", version = "0.3.0" }
 lan-mouse-gpui = { path = "lan-mouse-gpui", version = "0.1.0", optional = true }
-lan-mouse-ipc = { path = "lan-mouse-ipc", version = "0.5.0" }
-lan-mouse-proto = { path = "lan-mouse-proto", version = "0.4.0" }
+lan-mouse-ipc = { path = "lan-mouse-ipc", version = "0.6.0" }
+lan-mouse-proto = { path = "lan-mouse-proto", version = "0.5.0" }
 shadow-rs = { version = "2.0.0", default-features = false }
 
 toml = "1.2"
@@ -80,6 +82,9 @@ pem = "4.0.1"
 sha2 = "0.11.3"
 notify = "9.0.1"
 
+[dev-dependencies]
+tempfile = "3"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.148"
 
@@ -88,6 +93,7 @@ default = [
     "gpui",
     "libei_capture",
     "libei_emulation",
+    "wayland_clipboard",
 ]
 # graphical frontend
 gpui = ["dep:lan-mouse-gpui"]
@@ -95,6 +101,7 @@ gpui = ["dep:lan-mouse-gpui"]
 gpui_driver = ["gpui", "lan-mouse-gpui/driver"]
 libei_capture = ["input-event/libei", "input-capture/libei"]
 libei_emulation = ["input-event/libei", "input-emulation/libei"]
+wayland_clipboard = ["input-clipboard/wayland"]
 
 [package.metadata.bundle]
 name = "Lan Mouse"

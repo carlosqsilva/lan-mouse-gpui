@@ -175,6 +175,10 @@ pub struct ClientConfig {
     pub cmd: Option<String>,
     /// leave hook
     pub leave_cmd: Option<String>,
+    /// Whether to share copied text, images and files, in both directions, when
+    /// entering and leaving it.
+    #[serde(default)]
+    pub clipboard: bool,
 }
 
 impl Default for ClientConfig {
@@ -190,6 +194,7 @@ impl Default for ClientConfig {
             bounds: None,
             cmd: None,
             leave_cmd: None,
+            clipboard: false,
         }
     }
 }
@@ -340,6 +345,8 @@ pub enum FrontendRequest {
     UpdateEnterHook(u64, Option<String>),
     /// change the leave hook command
     UpdateLeaveHook(u64, Option<String>),
+    /// share the clipboard with the client, see [`ClientConfig::clipboard`]
+    UpdateClipboard(ClientHandle, bool),
     /// save config file
     SaveConfiguration,
     /// window identifier used to present input-capture / remote-desktop prompts.

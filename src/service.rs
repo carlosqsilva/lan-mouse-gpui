@@ -1,6 +1,7 @@
 use crate::{
     capture::{Capture, CaptureType, ICaptureEvent},
     client::{Arrangement, ArrangementResult, ClientManager, Placement},
+    clipboard::SharedClipboard,
     config::{Config, ConfigClient},
     connect::LanMouseConnection,
     crypto,
@@ -136,9 +137,15 @@ impl Service {
 
         let authorized_keys = Arc::new(RwLock::new(config.authorized_fingerprints()));
         // listener + connection
-        let listener =
-            LanMouseListener::new(config.port(), cert.clone(), authorized_keys.clone()).await?;
-        let conn = LanMouseConnection::new(cert.clone(), client_manager.clone());
+        let clipboard = SharedClipboard::default();
+        let listener = LanMouseListener::new(
+            config.port(),
+            cert.clone(),
+            authorized_keys.clone(),
+            clipboard.clone(),
+        )
+        .await?;
+        let conn = LanMouseConnection::new(cert.clone(), client_manager.clone(), clipboard);
 
         // input capture + emulation
         let capture_backend = config.capture_backend().map(|b| b.into());
@@ -317,6 +324,11 @@ impl Service {
             FrontendRequest::UpdateLeaveHook(handle, leave_hook) => {
                 self.update_leave_hook(handle, leave_hook)
             }
+            FrontendRequest::UpdateClipboard(handle, clipboard) => {
+                self.client_manager.set_clipboard(handle, clipboard);
+                self.broadcast_client(handle);
+                self.save_config();
+            }
             FrontendRequest::SaveConfiguration => self.save_config(),
             FrontendRequest::WindowIdentifier(handle) => {
                 log::info!("window identifier: {handle:?}");
@@ -352,6 +364,7 @@ impl Service {
                 active: s.active,
                 enter_hook: c.cmd,
                 leave_hook: c.leave_cmd,
+                clipboard: c.clipboard,
                 displays: s.displays,
                 fingerprint: s.fingerprint,
             })
