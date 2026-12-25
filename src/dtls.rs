@@ -446,7 +446,12 @@ impl Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::listen::decode_event;
     use dimpl::certificate::generate_self_signed_certificate;
+    use lan_mouse_proto::{
+        CLIPBOARD_RETRY_DELAY, ClipboardPart, ClipboardReceiver, ClipboardSender,
+        MAX_CLIPBOARD_SIZE, MAX_EVENT_SIZE,
+    };
     use std::future::Future;
     use tokio::time::timeout;
 
@@ -544,6 +549,59 @@ mod tests {
             ));
             // the listener continues to work
             connected(&mut listener, addr, allowed).await;
+        });
+    }
+
+    /// Sends the largest possible text, lost parts are repeated.
+    async fn send_clipboard(
+        from: &mut (DtlsConn, DtlsReceiver),
+        to: &mut (DtlsConn, DtlsReceiver),
+    ) {
+        let text = "a".repeat(MAX_CLIPBOARD_SIZE);
+        let mut sender = ClipboardSender::default();
+        let mut receiver = ClipboardReceiver::default();
+        let mut received = vec![];
+        sender.set_text(text.clone()).unwrap();
+        loop {
+            let messages = sender.next_messages();
+            if messages.is_empty() {
+                break;
+            }
+            for message in messages {
+                from.0.send(&message).unwrap();
+            }
+            let deadline = tokio::time::sleep(CLIPBOARD_RETRY_DELAY);
+            tokio::pin!(deadline);
+            loop {
+                tokio::select! {
+                    message = to.1.recv() => {
+                        let part = ClipboardPart::decode(&message.unwrap()).unwrap();
+                        let (ack, text) = receiver.insert(part.unwrap());
+                        received.extend(text.map(Result::unwrap));
+                        let (buf, len): ([u8; MAX_EVENT_SIZE], usize) = ack.unwrap().into();
+                        to.0.send(&buf[..len]).unwrap();
+                    }
+                    message = from.1.recv() => {
+                        sender.handle_ack(decode_event(&message.unwrap()).unwrap());
+                    }
+                    _ = &mut deadline => break,
+                }
+            }
+        }
+        assert!(received == [text]);
+    }
+
+    #[test]
+    fn clipboards_are_sent_in_both_directions() {
+        run(async {
+            let (mut listener, addr, _) = listener(Rc::new(|_| true)).await;
+            let [mut client, mut server] = connected(&mut listener, addr, certificate()).await;
+            timeout(TIMEOUT, send_clipboard(&mut client, &mut server))
+                .await
+                .unwrap();
+            timeout(TIMEOUT, send_clipboard(&mut server, &mut client))
+                .await
+                .unwrap();
         });
     }
 
