@@ -18,16 +18,29 @@ use wl_clipboard_rs::{
 };
 
 use crate::{
-    Backend, MAX_TEXT_SIZE,
+    Backend, Content, MAX_SIZE,
     error::{ClipboardCreationError, ClipboardError},
 };
 
 /// Offered by password managers, together with the password.
 const SECRET_HINT: &str = "x-kde-passwordManagerHint";
 
-/// Plain text encoded as UTF-8, the preferred type first. Not every `text/*`,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Text,
+    Png,
+}
+
+const PNG_TYPE: &str = "image/png";
+
+/// The preferred type first. Only plain text encoded as UTF-8, not every `text/*`,
 /// as that includes e.g. HTML and the URIs of copied files.
-const TEXT_TYPES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+const TYPES: [(&str, Kind); 4] = [
+    ("text/plain;charset=utf-8", Kind::Text),
+    ("UTF8_STRING", Kind::Text),
+    ("text/plain", Kind::Text),
+    (PNG_TYPE, Kind::Png),
+];
 
 pub(crate) struct WaylandClipboard {
     changes: Changes,
@@ -84,35 +97,42 @@ impl Backend for WaylandClipboard {
         self.changes.count()
     }
 
-    async fn read(&mut self) -> Result<Option<String>, ClipboardError> {
-        let Some(pipe) = spawn_blocking(request_text).await?? else {
+    async fn read(&mut self) -> Result<Option<Content>, ClipboardError> {
+        let Some((kind, pipe)) = spawn_blocking(request).await?? else {
             return Ok(None);
         };
         // The app that owns the clipboard writes to this pipe and may never
         // finish. In contrast to a blocking read, this can be cancelled.
         let pipe = pipe::Receiver::from_owned_fd(pipe)?;
-        let mut text = Vec::new();
+        let mut bytes = Vec::new();
         // one more byte to notice if it is too large
-        pipe.take(MAX_TEXT_SIZE as u64 + 1)
-            .read_to_end(&mut text)
+        pipe.take(MAX_SIZE as u64 + 1)
+            .read_to_end(&mut bytes)
             .await?;
-        if text.len() > MAX_TEXT_SIZE {
+        if bytes.len() > MAX_SIZE {
             return Err(ClipboardError::TooLarge);
         }
-        let text = String::from_utf8(text).ok();
-        if text.is_none() {
-            log::debug!("the text in the clipboard is not valid UTF-8");
+        let content = match kind {
+            Kind::Text => Content::text(bytes),
+            Kind::Png => Content::png(bytes),
+        };
+        if content.is_none() {
+            log::debug!("the contents of the clipboard are not valid ({kind:?})");
         }
-        Ok(text)
+        Ok(content)
     }
 
-    async fn write(&mut self, text: String) -> Result<(), ClipboardError> {
-        // Continues to run in a background thread, which provides the text to
+    async fn write(&mut self, content: Content) -> Result<(), ClipboardError> {
+        // Continues to run in a background thread, which provides the contents to
         // other apps until something else is copied.
         spawn_blocking(move || {
+            let mime_type = match content {
+                Content::Text(_) => TYPES[0].0,
+                Content::Png(_) => PNG_TYPE,
+            };
             copy::Options::new().copy(
-                Source::Bytes(text.into_bytes().into()),
-                copy::MimeType::Specific(TEXT_TYPES[0].into()),
+                Source::Bytes(content.into_bytes().into()),
+                copy::MimeType::Specific(mime_type.into()),
             )
         })
         .await??;
@@ -128,12 +148,12 @@ fn offered_types() -> Result<Vec<String>, paste::Error> {
     }
 }
 
-/// Returns a pipe to read the text from, `None` if there is no text to share.
-fn request_text() -> Result<Option<OwnedFd>, paste::Error> {
-    let Some(text_type) = text_type(&offered_types()?) else {
+/// Returns a pipe to read the contents from, `None` if there is nothing to share.
+fn request() -> Result<Option<(Kind, OwnedFd)>, paste::Error> {
+    let Some((mime_type, kind)) = preferred_type(&offered_types()?) else {
         return Ok(None);
     };
-    let mime_type = paste::MimeType::Specific(text_type);
+    let mime_type = paste::MimeType::Specific(mime_type);
     let pipe = match get_contents(ClipboardType::Regular, Seat::Unspecified, mime_type) {
         Ok((pipe, _)) => pipe,
         Err(paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => return Ok(None),
@@ -143,53 +163,53 @@ fn request_text() -> Result<Option<OwnedFd>, paste::Error> {
     if is_secret(&offered_types()?) {
         return Ok(None);
     }
-    Ok(Some(pipe.into()))
+    Ok(Some((kind, pipe.into())))
 }
 
 fn is_secret(offered: &[String]) -> bool {
     offered.iter().any(|t| t == SECRET_HINT)
 }
 
-/// the type to request, `None` if there is no text or it is secret
-fn text_type(offered: &[String]) -> Option<&'static str> {
+/// the type to request, `None` if there is nothing to share or it is secret
+fn preferred_type(offered: &[String]) -> Option<(&'static str, Kind)> {
     if is_secret(offered) {
         log::debug!("ignoring secret in the clipboard");
         return None;
     }
-    TEXT_TYPES
+    TYPES
         .into_iter()
-        .find(|t| offered.iter().any(|o| o == t))
+        .find(|(t, _)| offered.iter().any(|o| o == t))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn text_type_of(offered: &[&str]) -> Option<&'static str> {
+    fn type_of(offered: &[&str]) -> Option<&'static str> {
         let offered: Vec<_> = offered.iter().map(|t| t.to_string()).collect();
-        text_type(&offered)
+        preferred_type(&offered).map(|(t, _)| t)
     }
 
     #[test]
     fn utf8_is_preferred() {
         assert_eq!(
-            text_type_of(&["text/html", "text/plain", "text/plain;charset=utf-8"]),
+            type_of(&["text/html", "text/plain", "text/plain;charset=utf-8"]),
             Some("text/plain;charset=utf-8")
         );
-        assert_eq!(text_type_of(&["text/plain"]), Some("text/plain"));
+        assert_eq!(type_of(&["text/plain"]), Some("text/plain"));
     }
 
     #[test]
-    fn only_plain_text_is_shared() {
-        assert_eq!(text_type_of(&[]), None);
-        assert_eq!(
-            text_type_of(&["text/html", "text/uri-list", "image/png"]),
-            None
-        );
+    fn only_plain_text_and_images_are_shared() {
+        assert_eq!(type_of(&[]), None);
+        assert_eq!(type_of(&["text/html", "text/uri-list"]), None);
+        assert_eq!(type_of(&["text/html", "image/png"]), Some("image/png"));
+        assert_eq!(type_of(&["image/png", "text/plain"]), Some("text/plain"));
     }
 
     #[test]
     fn secrets_are_not_shared() {
-        assert_eq!(text_type_of(&["text/plain", SECRET_HINT]), None);
+        assert_eq!(type_of(&["text/plain", SECRET_HINT]), None);
+        assert_eq!(type_of(&["image/png", SECRET_HINT]), None);
     }
 }

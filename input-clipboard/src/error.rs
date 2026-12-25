@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use crate::MAX_TEXT_SIZE;
+use crate::MAX_SIZE;
 
 #[derive(Debug, Error)]
 pub enum ClipboardCreationError {
@@ -30,9 +30,9 @@ pub enum ClipboardError {
     #[error("io error: `{0}`")]
     Io(#[from] std::io::Error),
     #[cfg(target_os = "macos")]
-    #[error("the pasteboard did not accept the text")]
+    #[error("the pasteboard did not accept the contents")]
     PasteboardWrite,
-    #[error("the text is larger than {MAX_TEXT_SIZE} bytes")]
+    #[error("the contents are larger than {MAX_SIZE} bytes")]
     TooLarge,
     /// e.g. because the app that owns the clipboard hangs
     #[error("clipboard did not respond within {0:?}")]

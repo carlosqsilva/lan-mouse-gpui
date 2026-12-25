@@ -1,10 +1,13 @@
 use async_trait::async_trait;
 use objc2::rc::autoreleasepool;
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
-use objc2_foundation::{NSString, ns_string};
+use objc2_app_kit::{
+    NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypePNG,
+    NSPasteboardTypeString, NSPasteboardTypeTIFF,
+};
+use objc2_foundation::{NSData, NSDictionary, NSString, ns_string};
 use tokio::task::spawn_blocking;
 
-use crate::{Backend, MAX_TEXT_SIZE, error::ClipboardError};
+use crate::{Backend, Content, MAX_SIZE, error::ClipboardError};
 
 pub(crate) struct MacOsClipboard;
 
@@ -16,44 +19,69 @@ impl Backend for MacOsClipboard {
         Some(count as u64)
     }
 
-    async fn read(&mut self) -> Result<Option<String>, ClipboardError> {
+    async fn read(&mut self) -> Result<Option<Content>, ClipboardError> {
         // blocks while the app that owns the clipboard provides the text
         spawn_blocking(|| autoreleasepool(|_| read())).await?
     }
 
-    async fn write(&mut self, text: String) -> Result<(), ClipboardError> {
-        spawn_blocking(move || autoreleasepool(|_| write(&text))).await?
+    async fn write(&mut self, content: Content) -> Result<(), ClipboardError> {
+        spawn_blocking(move || autoreleasepool(|_| write(&content))).await?
     }
 }
 
-fn read() -> Result<Option<String>, ClipboardError> {
+fn read() -> Result<Option<Content>, ClipboardError> {
     let pasteboard = NSPasteboard::generalPasteboard();
     let change = pasteboard.changeCount();
     if is_secret(&pasteboard) {
         log::debug!("ignoring secret in the clipboard");
         return Ok(None);
     }
-    // SAFETY: a constant that is always defined by AppKit
-    let text = pasteboard.stringForType(unsafe { NSPasteboardTypeString });
+    let content = read_text(&pasteboard).or_else(|| read_png(&pasteboard));
     // A password could have been copied since checking the types above.
     if pasteboard.changeCount() != change && is_secret(&pasteboard) {
         return Ok(None);
     }
-    match text.map(|t| t.to_string()) {
-        Some(text) if text.len() > MAX_TEXT_SIZE => Err(ClipboardError::TooLarge),
-        text => Ok(text),
+    match content {
+        Some(content) if content.size() > MAX_SIZE => Err(ClipboardError::TooLarge),
+        content => Ok(content),
     }
 }
 
-fn write(text: &str) -> Result<(), ClipboardError> {
+fn read_text(pasteboard: &NSPasteboard) -> Option<Content> {
+    // SAFETY: a constant that is always defined by AppKit
+    let text = pasteboard.stringForType(unsafe { NSPasteboardTypeString })?;
+    Some(Content::Text(text.to_string()))
+}
+
+fn read_png(pasteboard: &NSPasteboard) -> Option<Content> {
+    // SAFETY: constants that are always defined by AppKit
+    let (png, tiff) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
+    let png = pasteboard.dataForType(png).or_else(|| {
+        // the only format of some apps
+        let image = NSBitmapImageRep::imageRepWithData(&*pasteboard.dataForType(tiff)?)?;
+        // SAFETY: there are no properties that could have the wrong type
+        unsafe {
+            image.representationUsingType_properties(
+                NSBitmapImageFileType::PNG,
+                &NSDictionary::new(),
+            )
+        }
+    })?;
+    Content::png(png.to_vec())
+}
+
+fn write(content: &Content) -> Result<(), ClipboardError> {
     let pasteboard = NSPasteboard::generalPasteboard();
     pasteboard.clearContents();
-    // SAFETY: a constant that is always defined by AppKit
-    let text_type = unsafe { NSPasteboardTypeString };
-    if pasteboard.setString_forType(&NSString::from_str(text), text_type) {
-        Ok(())
-    } else {
-        Err(ClipboardError::PasteboardWrite)
+    // SAFETY: constants that are always defined by AppKit
+    let (text_type, png_type) = unsafe { (NSPasteboardTypeString, NSPasteboardTypePNG) };
+    let accepted = match content {
+        Content::Text(text) => pasteboard.setString_forType(&NSString::from_str(text), text_type),
+        Content::Png(png) => pasteboard.setData_forType(Some(&NSData::with_bytes(png)), png_type),
+    };
+    match accepted {
+        true => Ok(()),
+        false => Err(ClipboardError::PasteboardWrite),
     }
 }
 
