@@ -11,7 +11,7 @@ use lan_mouse_ipc::{
 use crate::{
     access::fingerprint_text,
     controls::{
-        Button, ICON, Icon, Marker, Radio, Switch, TextField, field_error, status_line,
+        Button, ICON, Icon, Marker, Radio, Switch, TextField, field_error, small_text, status_line,
         warning_icon,
     },
     daemon::Daemon,
@@ -228,6 +228,32 @@ impl ClientRow {
                     ))),
             )
         });
+        let this = cx.weak_entity();
+        let clipboard = Switch::new(
+            ("clipboard", handle),
+            config.clipboard,
+            format!("Share copied text with {name}"),
+            move |enabled, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.request(FrontendRequest::UpdateClipboard(handle, enabled), cx);
+                });
+            },
+        );
+        let clipboard = field("Clipboard").child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(10.))
+                .child(clipboard)
+                .child(
+                    small_text(&style)
+                        .flex_1()
+                        .min_w_0()
+                        .child("Share copied text when the cursor moves there and back."),
+                ),
+        );
         let delete = Button::new(("delete", handle), "Delete")
             .icon(Icon::Trash)
             .destructive()
@@ -256,6 +282,7 @@ impl ClientRow {
             .child(field("Position").child(position))
             .children(whole_side)
             .children(place_taken)
+            .child(clipboard)
             .child(div().flex().justify_end().child(delete))
     }
 

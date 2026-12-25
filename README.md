@@ -237,6 +237,17 @@ Lan Mouse also saves the screen sizes of each client as `displays` and its `fing
 to that fingerprint while it is not connected. Only a device with this fingerprint is connected to.
 These are updated automatically. Without a `fingerprint`, the next device that answers is accepted.
 
+### Clipboard
+Text that was copied can be shared with a client. This is off by default. Turn on `Clipboard` in the settings of the
+client in the window, use `lan-mouse cli set-clipboard <id> true`, or set `clipboard = true` in the config file.
+It only has to be enabled on the device whose mouse and keyboard are used, and applies to both directions:
+- When the cursor enters the client, the text is copied there.
+- When it leaves, text that was copied there in the meantime is copied back.
+
+Both devices need a version that supports this. Only text of up to 64 KiB is shared, but no images or files.
+Passwords are not shared if the password manager marks them as such.
+See [Sharing the clipboard](DOC.md#sharing-the-clipboard) for the details.
+
 ## Roadmap
 - [x] Graphical frontend (GPUI)
 - [x] respect xdg-config-home for config file location.
@@ -249,4 +260,4 @@ These are updated automatically. Without a `fingerprint`, the next device that a
 - [x] Encryption
 - [ ] Latency measurement and visualization
 - [ ] Bandwidth usage measurement and visualization
-- [ ] Clipboard support
+- [x] Clipboard support (text)
