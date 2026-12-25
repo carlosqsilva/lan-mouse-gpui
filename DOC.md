@@ -148,23 +148,34 @@ window shows devices at their bounds, so that they don't cover each other.
   and only to clients that sent `Hello`, as v0.11.0 disconnects on unknown messages. After that,
   `Placement` is sent at most five times. It only contains the place of the changed device.
 
-## Sending the clipboard
-The protocol for this exists, but the daemon doesn't use it yet.
+## Sharing the clipboard
+The controlling device decides whether the clipboard is shared, with the setting `clipboard` of
+the client. It applies to both directions, the controlled device only responds. That gives the
+controlling device little it couldn't do before, as it can already type and paste there
+(`src/clipboard.rs`).
 
-Only text of up to 64 KiB is sent. It is split into parts of 1 KiB, as larger packets could be
-fragmented (`lan-mouse-proto/src/clipboard.rs`).
+| Message                                | Sent by            | When                                      |
+|----------------------------------------|--------------------|-------------------------------------------|
+| `ClipboardRequest(id, Remember)`       | controlling device | after entering a client                   |
+| `ClipboardRequest(id, Send)`           | controlling device | after leaving it                          |
+| `ClipboardRequestAck(id)`              | controlled device  | as response to a request                  |
+| `ClipboardPart(id, size, index, data)` | both               | if there is a new text                    |
+| `ClipboardAck(id, received)`           | both               | as response to each part                  |
 
-| Message                                | Sent by  | When                                              |
-|----------------------------------------|----------|---------------------------------------------------|
-| `ClipboardPart(id, size, index, data)` | sender   | repeated every 250 ms until it is acknowledged    |
-| `ClipboardAck(id, received)`           | receiver | as response to each part                          |
-
-- `received` has a bit for each part that arrived, so only lost ones are repeated and a lost
-  response doesn't matter.
-- The `id` is increased for each text on a connection. Delayed parts of older texts are ignored.
-- The sender gives up after five attempts without progress, e.g. if the other device runs a
-  version without these messages. They must only be sent to devices that sent `Hello`, as v0.11.0
-  disconnects on unknown messages.
+- After entering a client, the text is sent if it changed since the last time.
+- After leaving it, only what was copied there in the meantime is sent back. For this, the client
+  remembers what it had when it was entered. Otherwise, its old text would replace e.g. an image
+  or a password on the controlling device, which are not sent.
+- The clipboard is not accessed on any device unless the setting is enabled.
+- Only text of up to 64 KiB is sent. It is split into parts of 1 KiB, as larger packets could be
+  fragmented (`lan-mouse-proto/src/clipboard.rs`).
+- `received` has a bit for each part that arrived, so only lost ones are repeated.
+- The `id` is increased for each text and each request on a connection. Delayed parts of older
+  texts are ignored.
+- Messages are repeated every 250 ms, but at most five times without progress, as the other
+  device may run a version without them. They are only sent to clients that sent `Hello`, as
+  v0.11.0 disconnects on unknown messages.
+- Contents marked as secret by a password manager are not sent, and contents are never logged.
 
 ## Device State - Active and Inactive
 To solve this problem, each device can be in exactly two states:

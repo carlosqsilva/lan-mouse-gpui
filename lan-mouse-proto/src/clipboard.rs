@@ -133,6 +133,11 @@ impl ClipboardSender {
         Ok(())
     }
 
+    /// Whether a text was neither acknowledged nor given up yet.
+    pub fn is_sending(&self) -> bool {
+        self.text.is_some()
+    }
+
     /// Returns the messages to send now. Has to be called again after
     /// [`CLIPBOARD_RETRY_DELAY`], until there are none.
     pub fn next_messages(&mut self) -> Vec<Vec<u8>> {

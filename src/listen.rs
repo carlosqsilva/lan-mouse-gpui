@@ -1,6 +1,6 @@
 use dimpl::DtlsCertificate;
 use futures::{Stream, StreamExt};
-use lan_mouse_proto::{MAX_EVENT_SIZE, ProtoEvent, ProtocolError};
+use lan_mouse_proto::{ClipboardPart, MAX_EVENT_SIZE, ProtoEvent, ProtocolError};
 use local_channel::mpsc::{Receiver, Sender, channel};
 use std::{
     collections::HashMap,
@@ -16,6 +16,7 @@ use tokio::{
 };
 
 use crate::{
+    clipboard::{ClipboardPeer, SharedClipboard},
     crypto,
     dtls::{Authorize, DtlsConn, DtlsError, DtlsListener, DtlsReceiver},
 };
@@ -58,6 +59,7 @@ impl LanMouseListener {
         port: u16,
         cert: DtlsCertificate,
         authorized_keys: Arc<RwLock<HashMap<String, String>>>,
+        clipboard: SharedClipboard,
     ) -> Result<Self, ListenerCreationError> {
         let (listen_tx, listen_rx) = channel();
         let (request_port_change, mut request_port_change_rx) = channel();
@@ -90,9 +92,10 @@ impl LanMouseListener {
                             Ok((conn, receiver)) => {
                                 log::info!("dtls client connected, ip: {addr}");
                                 let fingerprint = peer_fingerprint(&conn);
+                                let clipboard = ClipboardPeer::new(conn.clone(), addr, clipboard.clone());
                                 conns_clone.lock().await.push((addr, conn));
                                 listen_tx.send(ListenEvent::Accept { addr, fingerprint }).expect("channel closed");
-                                spawn_local(read_loop(conns_clone.clone(), addr, receiver, listen_tx.clone()));
+                                spawn_local(read_loop(conns_clone.clone(), addr, receiver, clipboard, listen_tx.clone()));
                             },
                             Err(DtlsError::Unauthorized { certificate }) => {
                                 let fingerprint = crypto::generate_fingerprint(&certificate);
@@ -209,10 +212,23 @@ async fn read_loop(
     conns: Rc<AsyncMutex<Vec<(SocketAddr, DtlsConn)>>>,
     addr: SocketAddr,
     mut receiver: DtlsReceiver,
+    clipboard: ClipboardPeer,
     dtls_tx: Sender<ListenEvent>,
 ) {
     while let Some(message) = receiver.recv().await {
+        if let Some(part) = ClipboardPart::decode(&message) {
+            match part {
+                Ok(part) => clipboard.handle_part(part),
+                Err(e) => log::debug!("ignoring clipboard of {addr}: {e}"),
+            }
+            continue;
+        }
         match decode_event(&message) {
+            Ok(
+                event @ (ProtoEvent::ClipboardAck { .. }
+                | ProtoEvent::ClipboardRequest { .. }
+                | ProtoEvent::ClipboardRequestAck { .. }),
+            ) => clipboard.handle_event(event),
             Ok(event) => dtls_tx
                 .send(ListenEvent::Msg { event, addr })
                 .expect("channel closed"),
