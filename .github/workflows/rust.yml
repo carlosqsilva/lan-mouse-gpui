@@ -32,8 +32,6 @@ jobs:
           - ubuntu-latest
           - macos-latest
         job:
-          - build
-          - check
           - clippy
           - test
     steps:
@@ -44,13 +42,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install libfontconfig-dev libxkbcommon-dev
       - uses: Swatinem/rust-cache@v2
+        with:
+          # the jobs can't use each other's build artifacts
+          key: ${{ matrix.job }}
+      # the other steps enable all features, this one uses the default ones
       - name: cargo build
-        if: matrix.job == 'build'
+        if: matrix.job == 'test'
         run: cargo build
-
-      - name: cargo check
-        if: matrix.job == 'check'
-        run: cargo check --workspace --all-targets --all-features
 
       - name: cargo test
         if: matrix.job == 'test'
@@ -59,8 +57,3 @@ jobs:
       - name: cargo clippy
         if: matrix.job == 'clippy'
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-      - uses: clechasseur/rs-clippy-check@v4
-        if: matrix.job == 'clippy'
-        with:
-          args: --workspace --all-targets --all-features

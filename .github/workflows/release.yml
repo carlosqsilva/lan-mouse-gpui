@@ -21,6 +21,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # only tags get the full optimizations, without LTO the final link is much faster
+  CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/') && 'thin' || 'false' }}
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '16' }}
 
 jobs:
   linux:
@@ -43,6 +46,11 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install libfontconfig-dev libxkbcommon-dev
+    # includes installed programs, i.e. cargo-bundle
+    - uses: Swatinem/rust-cache@v2
+      with:
+        # caches of tags can't be used by other refs
+        save-if: ${{ github.ref == 'refs/heads/main' }}
     - name: Install cargo bundle
       run: cargo install --locked cargo-bundle
     - name: Build
@@ -71,6 +79,11 @@ jobs:
       ZIP: lan-mouse-macos-arm64.zip
     steps:
     - uses: actions/checkout@v6
+    # includes installed programs, i.e. cargo-bundle
+    - uses: Swatinem/rust-cache@v2
+      with:
+        # caches of tags can't be used by other refs
+        save-if: ${{ github.ref == 'refs/heads/main' }}
     - name: Install cargo bundle
       run: cargo install --locked cargo-bundle
     - name: Bundle
