@@ -10,6 +10,12 @@ pub(crate) struct MacOsClipboard;
 
 #[async_trait]
 impl Backend for MacOsClipboard {
+    fn change(&self) -> Option<u64> {
+        // In contrast to reading the contents, this never asks for permission.
+        let count = autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount());
+        Some(count as u64)
+    }
+
     async fn read(&mut self) -> Result<Option<String>, ClipboardError> {
         // blocks while the app that owns the clipboard provides the text
         spawn_blocking(|| autoreleasepool(|_| read())).await?

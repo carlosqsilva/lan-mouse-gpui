@@ -1,12 +1,20 @@
 //! Uses the data-control protocol, which works without a window or focus.
 
-use std::os::fd::OwnedFd;
+use std::{
+    os::fd::OwnedFd,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+};
 
 use async_trait::async_trait;
 use tokio::{io::AsyncReadExt, net::unix::pipe, task::spawn_blocking};
 use wl_clipboard_rs::{
     copy::{self, Source},
     paste::{self, ClipboardType, Seat, get_contents, get_mime_types_ordered},
+    watch::{CancelHandle, Watcher},
 };
 
 use crate::{
@@ -21,18 +29,61 @@ const SECRET_HINT: &str = "x-kde-passwordManagerHint";
 /// as that includes e.g. HTML and the URIs of copied files.
 const TEXT_TYPES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 
-pub(crate) struct WaylandClipboard;
+pub(crate) struct WaylandClipboard {
+    changes: Changes,
+}
+
+/// Counts how often something was copied.
+struct Changes {
+    /// only held by this and the running thread
+    count: Arc<AtomicU64>,
+    cancel: CancelHandle,
+}
+
+impl Changes {
+    fn watch() -> Result<Self, paste::Error> {
+        let mut watcher = Watcher::new(ClipboardType::Regular.into(), Seat::Unspecified)?;
+        let cancel = watcher.cancel_handle();
+        let count = Arc::new(AtomicU64::new(0));
+        let counter = count.clone();
+        thread::spawn(move || {
+            loop {
+                match watcher.next_event() {
+                    Ok(Some(_)) => counter.fetch_add(1, Ordering::Relaxed),
+                    Ok(None) => return,
+                    Err(e) => return log::warn!("can't notice changes of the clipboard: {e}"),
+                };
+            }
+        });
+        Ok(Self { count, cancel })
+    }
+
+    /// `None` if the thread has ended
+    fn count(&self) -> Option<u64> {
+        (Arc::strong_count(&self.count) > 1).then(|| self.count.load(Ordering::Relaxed))
+    }
+}
+
+impl Drop for Changes {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
 
 impl WaylandClipboard {
     /// fails if the compositor does not support the required protocol
     pub(crate) async fn new() -> Result<Self, ClipboardCreationError> {
-        spawn_blocking(offered_types).await??;
-        Ok(Self)
+        let changes = spawn_blocking(Changes::watch).await??;
+        Ok(Self { changes })
     }
 }
 
 #[async_trait]
 impl Backend for WaylandClipboard {
+    fn change(&self) -> Option<u64> {
+        self.changes.count()
+    }
+
     async fn read(&mut self) -> Result<Option<String>, ClipboardError> {
         let Some(pipe) = spawn_blocking(request_text).await?? else {
             return Ok(None);

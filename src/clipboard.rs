@@ -40,29 +40,94 @@ enum AccessError {
 /// The clipboard of this device. It is opened when it is used for the first
 /// time, i.e. never if no device shares it.
 #[derive(Clone, Default)]
-pub(crate) struct SharedClipboard(Rc<Mutex<Option<Clipboard>>>);
+pub(crate) struct SharedClipboard(Rc<Mutex<Cached>>);
 
 impl SharedClipboard {
-    async fn read(&self) -> Result<Option<String>, AccessError> {
-        let mut clipboard = self.0.lock().await;
-        Ok(open(&mut clipboard).await?.read().await?)
+    /// Hash of the text in the clipboard, `None` if there is nothing to share.
+    async fn hash(&self) -> Result<Option<u64>, AccessError> {
+        self.0.lock().await.hash().await
+    }
+
+    /// Returns the text, unless there is none or its hash is the given one.
+    async fn read_unless(&self, known: Option<u64>) -> Result<Option<String>, AccessError> {
+        let mut cached = self.0.lock().await;
+        match cached.cached_hash().await? {
+            Some(hash) if hash.is_none() || hash == known => Ok(None),
+            _ => Ok(cached.read().await?.filter(|t| Some(hash(t)) != known)),
+        }
     }
 
     async fn write(&self, text: String) -> Result<(), AccessError> {
-        let mut clipboard = self.0.lock().await;
-        let clipboard = open(&mut clipboard).await?;
+        let mut cached = self.0.lock().await;
         // keeps e.g. the formatting, which is not sent
-        if matches!(clipboard.read().await, Ok(Some(current)) if current == text) {
+        if matches!(cached.hash().await, Ok(Some(current)) if current == hash(&text)) {
             return Ok(());
         }
-        Ok(clipboard.write(text).await?)
+        cached.write(text).await
     }
 }
 
-async fn open(clipboard: &mut Option<Clipboard>) -> Result<&mut Clipboard, ClipboardCreationError> {
-    match clipboard {
-        Some(clipboard) => Ok(clipboard),
-        None => Ok(clipboard.insert(Clipboard::new(None).await?)),
+/// Avoids reading the contents again if they did not change: macOS may ask for
+/// permission, and the app that owns them has to provide them each time.
+#[derive(Default)]
+struct Cached {
+    clipboard: Option<Clipboard>,
+    /// [`Clipboard::change`] and the hash of the text at that time
+    last: Option<(u64, Option<u64>)>,
+    #[cfg(test)]
+    reads: usize,
+}
+
+impl Cached {
+    async fn open(&mut self) -> Result<&mut Clipboard, ClipboardCreationError> {
+        match &mut self.clipboard {
+            Some(clipboard) => Ok(clipboard),
+            clipboard => Ok(clipboard.insert(Clipboard::new(None).await?)),
+        }
+    }
+
+    /// `None` if the contents have to be read
+    async fn cached_hash(&mut self) -> Result<Option<Option<u64>>, AccessError> {
+        let change = self.open().await?.change();
+        let last = self.last.filter(|&(last, _)| change == Some(last));
+        Ok(last.map(|(_, hash)| hash))
+    }
+
+    async fn hash(&mut self) -> Result<Option<u64>, AccessError> {
+        match self.cached_hash().await? {
+            Some(hash) => Ok(hash),
+            None => Ok(self.read().await?.as_deref().map(hash)),
+        }
+    }
+
+    async fn read(&mut self) -> Result<Option<String>, AccessError> {
+        #[cfg(test)]
+        {
+            self.reads += 1;
+        }
+        self.last = None;
+        let clipboard = self.open().await?;
+        // before reading, so that a change in between is noticed the next time
+        let change = clipboard.change();
+        let text = match clipboard.read().await {
+            Ok(text) => text.filter(|t| !t.is_empty()),
+            Err(e @ ClipboardError::TooLarge) => {
+                log::info!("the clipboard is not shared: {e}");
+                None
+            }
+            Err(e) => return Err(e.into()),
+        };
+        self.last = change.map(|change| (change, text.as_deref().map(hash)));
+        Ok(text)
+    }
+
+    async fn write(&mut self, text: String) -> Result<(), AccessError> {
+        self.last = None;
+        let hash = hash(&text);
+        let clipboard = self.open().await?;
+        clipboard.write(text).await?;
+        self.last = clipboard.change().map(|change| (change, Some(hash)));
+        Ok(())
     }
 }
 
@@ -183,7 +248,12 @@ impl PeerTask {
                     return;
                 }
                 match action {
-                    ClipboardAction::Remember => self.known = self.read().await.map(|t| hash(&t)),
+                    ClipboardAction::Remember => {
+                        self.known = self.clipboard.hash().await.unwrap_or_else(|e| {
+                            log::warn!("could not read the clipboard: {e}");
+                            None
+                        })
+                    }
                     ClipboardAction::Send => self.share().await,
                 }
             }
@@ -197,26 +267,14 @@ impl PeerTask {
         }
     }
 
-    /// `None` if there is nothing to share
-    async fn read(&self) -> Option<String> {
-        match self.clipboard.read().await {
-            Ok(text) => text.filter(|t| !t.is_empty()),
-            Err(e) => {
-                log::warn!("the clipboard is not shared with {}: {e}", self.addr);
-                None
-            }
-        }
-    }
-
     /// sends the text in the clipboard, unless it is already known
     async fn share(&mut self) {
-        let Some(text) = self.read().await else {
-            return;
+        let text = match self.clipboard.read_unless(self.known).await {
+            Ok(Some(text)) => text,
+            Ok(None) => return,
+            Err(e) => return log::warn!("the clipboard is not shared with {}: {e}", self.addr),
         };
         let hash = hash(&text);
-        if self.known == Some(hash) {
-            return;
-        }
         log::debug!("sending {} bytes of text to {}", text.len(), self.addr);
         match self.sender.set_text(text) {
             Ok(()) => {
@@ -317,10 +375,15 @@ mod tests {
     async fn clipboard(text: &str) -> SharedClipboard {
         let mut clipboard = Clipboard::new(Some(BackendKind::Dummy)).await.unwrap();
         clipboard.write(text.into()).await.unwrap();
-        SharedClipboard(Rc::new(Mutex::new(Some(clipboard))))
+        SharedClipboard(Rc::new(Mutex::new(Cached {
+            clipboard: Some(clipboard),
+            ..Default::default()
+        })))
     }
 
     async fn text(clipboard: &SharedClipboard) -> String {
+        let mut cached = clipboard.0.lock().await;
+        let clipboard = cached.open().await.unwrap();
         clipboard.read().await.unwrap().unwrap_or_default()
     }
 
@@ -435,6 +498,36 @@ mod tests {
             s.peer.leave();
             settle().await;
             assert_eq!(text(&s.local).await, "");
+        });
+    }
+
+    #[test]
+    fn unchanged_contents_are_not_read_again() {
+        run(async {
+            let s = setup("local", "remote").await;
+            for _ in 0..3 {
+                s.peer.enter();
+                settle().await;
+                s.peer.leave();
+                settle().await;
+            }
+            // what was received does not have to be read
+            assert_eq!(s.remote.0.lock().await.reads, 1);
+            assert_eq!(s.local.0.lock().await.reads, 1);
+
+            // anything copied is noticed, also if it can't be shared
+            for (text, reads) in [("new", 2), ("", 3)] {
+                let mut cached = s.local.0.lock().await;
+                let clipboard = cached.open().await.unwrap();
+                clipboard.write(text.into()).await.unwrap();
+                drop(cached);
+                for _ in 0..2 {
+                    s.peer.enter();
+                    settle().await;
+                }
+                assert_eq!(s.local.0.lock().await.reads, reads);
+            }
+            assert_eq!(text(&s.remote).await, "new");
         });
     }
 

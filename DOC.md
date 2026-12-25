@@ -167,6 +167,8 @@ controlling device little it couldn't do before, as it can already type and past
   remembers what it had when it was entered. Otherwise, its old text would replace e.g. an image
   or a password on the controlling device, which are not sent.
 - The clipboard is not accessed on any device unless the setting is enabled.
+- The contents are only read again if something was copied since. macOS counts the changes, on
+  Wayland they are watched in the background.
 - Only text of up to 64 KiB is sent. It is split into parts of 1 KiB, as larger packets could be
   fragmented (`lan-mouse-proto/src/clipboard.rs`).
 - `received` has a bit for each part that arrived, so only lost ones are repeated.
