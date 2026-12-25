@@ -53,6 +53,8 @@ impl Display for BackendKind {
 
 #[async_trait]
 trait Backend: Send {
+    /// see [`Clipboard::change`]
+    fn change(&self) -> Option<u64>;
     /// see [`Clipboard::read`]
     async fn read(&mut self) -> Result<Option<String>, ClipboardError>;
     /// see [`Clipboard::write`]
@@ -106,6 +108,12 @@ impl Clipboard {
         Ok(Self { backend })
     }
 
+    /// Changes whenever something is copied, `None` if that is unknown. Tells
+    /// whether to read the clipboard again, without accessing the contents.
+    pub fn change(&self) -> Option<u64> {
+        self.backend.change()
+    }
+
     /// Returns the text in the clipboard. `None` if it is empty, contains
     /// something else or was marked as secret by a password manager.
     pub async fn read(&mut self) -> Result<Option<String>, ClipboardError> {
@@ -138,7 +146,9 @@ mod tests {
     async fn dummy_remembers_the_text() {
         let mut clipboard = Clipboard::new(Some(BackendKind::Dummy)).await.unwrap();
         assert_eq!(clipboard.read().await.unwrap(), None);
+        let before = clipboard.change();
         clipboard.write("text".into()).await.unwrap();
+        assert_ne!(clipboard.change(), before);
         assert_eq!(clipboard.read().await.unwrap().as_deref(), Some("text"));
     }
 
