@@ -28,6 +28,7 @@ async fn contents_are_shared_between_instances() {
         text("ünïcödé 🖱\nwith newline\n"),
         text(&"a".repeat(MAX_SIZE)),
         Content::png(png).unwrap(),
+        Content::Files(vec!["/usr/ä b.txt".into(), "/usr/#2".into()]),
     ] {
         writer.write(content.clone()).await.unwrap();
         assert!(reader.read().await.unwrap() == Some(content));

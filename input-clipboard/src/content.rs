@@ -1,13 +1,18 @@
-use std::fmt::{self, Debug, Formatter};
+use std::{
+    fmt::{self, Debug, Formatter},
+    path::PathBuf,
+};
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// What can be read from and written to the clipboard.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Content {
     Text(String),
     /// an image encoded as PNG
     Png(Vec<u8>),
+    /// Absolute paths of copied files and folders. They may not exist.
+    Files(Vec<PathBuf>),
 }
 
 /// The contents must never be logged.
@@ -16,6 +21,7 @@ impl Debug for Content {
         let kind = match self {
             Content::Text(_) => "Text",
             Content::Png(_) => "Png",
+            Content::Files(files) => return write!(f, "Files({})", files.len()),
         };
         write!(f, "{kind}({} bytes)", self.size())
     }
@@ -32,22 +38,12 @@ impl Content {
         bytes.starts_with(PNG_SIGNATURE).then_some(Self::Png(bytes))
     }
 
-    /// size in bytes
+    /// Size in bytes. That of the paths, not of the files.
     pub fn size(&self) -> usize {
-        self.as_bytes().len()
-    }
-
-    pub fn as_bytes(&self) -> &[u8] {
         match self {
-            Content::Text(text) => text.as_bytes(),
-            Content::Png(png) => png,
-        }
-    }
-
-    pub fn into_bytes(self) -> Vec<u8> {
-        match self {
-            Content::Text(text) => text.into_bytes(),
-            Content::Png(png) => png,
+            Content::Text(text) => text.len(),
+            Content::Png(png) => png.len(),
+            Content::Files(paths) => paths.iter().map(|p| p.as_os_str().len()).sum(),
         }
     }
 }
@@ -68,5 +64,7 @@ mod tests {
     fn contents_are_not_in_the_debug_output() {
         let text = Content::Text("password".into());
         assert_eq!(format!("{text:?}"), "Text(8 bytes)");
+        let files = Content::Files(vec!["/secret".into()]);
+        assert_eq!(format!("{files:?}"), "Files(1)");
     }
 }

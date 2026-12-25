@@ -232,26 +232,25 @@ impl ClientRow {
         let clipboard = Switch::new(
             ("clipboard", handle),
             config.clipboard,
-            format!("Share copied text and images with {name}"),
+            format!("Share copied text, images and files with {name}"),
             move |enabled, _, cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.request(FrontendRequest::UpdateClipboard(handle, enabled), cx);
                 });
             },
         );
-        let clipboard =
-            field("Clipboard").child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(clipboard)
-                    .child(small_text(&style).flex_1().min_w_0().child(
-                        "Share copied text and images when the cursor moves there and back.",
-                    )),
-            );
+        let clipboard = field("Clipboard").child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(10.))
+                .child(clipboard)
+                .child(small_text(&style).flex_1().min_w_0().child(
+                    "Share copied text, images and files when the cursor moves there and back.",
+                )),
+        );
         let delete = Button::new(("delete", handle), "Delete")
             .icon(Icon::Trash)
             .destructive()

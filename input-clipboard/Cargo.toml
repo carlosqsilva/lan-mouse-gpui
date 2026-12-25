@@ -1,6 +1,6 @@
 [package]
 name = "input-clipboard"
-description = "cross-platform access to text and images in the clipboard, used by lan-mouse"
+description = "cross-platform access to text, images and files in the clipboard, used by lan-mouse"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
@@ -13,6 +13,7 @@ thiserror = "2.0.0"
 tokio = { version = "1.32.0", features = ["io-util", "net", "rt", "time"] }
 
 [target.'cfg(all(unix, not(target_os="macos")))'.dependencies]
+percent-encoding = { version = "2.3.2", optional = true }
 wl-clipboard-rs = { version = "0.9.5", optional = true }
 
 [target.'cfg(target_os="macos")'.dependencies]
@@ -22,13 +23,16 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSBitmapImageRep",
     "NSImageRep",
     "NSPasteboard",
+    "NSPasteboardItem",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSArray",
     "NSData",
     "NSDictionary",
+    "NSEnumerator",
     "NSString",
+    "NSURL",
 ] }
 
 [dev-dependencies]
@@ -37,4 +41,4 @@ tokio = { version = "1.32.0", features = ["macros", "rt"] }
 
 [features]
 default = ["wayland"]
-wayland = ["dep:wl-clipboard-rs"]
+wayland = ["dep:percent-encoding", "dep:wl-clipboard-rs"]

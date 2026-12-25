@@ -1,13 +1,17 @@
-//! Shares text and images in the clipboard with the other side of a connection.
+//! Shares text, images and files in the clipboard with the other side of a connection.
 //!
 //! The controlling device decides whether and when, see [`ClipboardPeer::enter`]
 //! and [`ClipboardPeer::leave`]. The controlled one only responds.
+
+mod files;
 
 use std::{
     collections::VecDeque,
     hash::{DefaultHasher, Hash, Hasher},
     net::SocketAddr,
+    path::PathBuf,
     rc::Rc,
+    time::Duration,
 };
 
 use futures::future::LocalBoxFuture;
@@ -19,11 +23,12 @@ use lan_mouse_proto::{
 use thiserror::Error;
 use tokio::{
     sync::{Mutex, mpsc},
-    task::spawn_local,
-    time::Instant,
+    task::{JoinError, spawn_blocking, spawn_local},
+    time::{Instant, timeout},
 };
 
 use crate::dtls::DtlsConn;
+use files::FilesError;
 
 // everything that is read can be sent
 const _: () = assert!(input_clipboard::MAX_SIZE == MAX_CLIPBOARD_SIZE);
@@ -31,12 +36,23 @@ const _: () = assert!(input_clipboard::MAX_SIZE == MAX_CLIPBOARD_SIZE);
 /// The other side may not answer because it runs an older version.
 const MAX_REQUEST_ATTEMPTS: u32 = 5;
 
+/// Files can be on another device, which may not respond.
+const FILES_TIMEOUT: Duration = Duration::from_secs(5);
+
 #[derive(Debug, Error)]
 enum AccessError {
     #[error(transparent)]
     Create(#[from] ClipboardCreationError),
     #[error(transparent)]
     Access(#[from] ClipboardError),
+    #[error(transparent)]
+    Files(#[from] FilesError),
+    #[error("the files did not respond within {FILES_TIMEOUT:?}")]
+    FilesTimeout,
+    #[error("the contents that were received are invalid")]
+    Invalid,
+    #[error("clipboard task failed: `{0}`")]
+    Task(#[from] JoinError),
 }
 
 /// The clipboard of this device. It is opened when it is used for the first
@@ -50,22 +66,36 @@ impl SharedClipboard {
         self.0.lock().await.hash().await
     }
 
-    /// Returns the contents, unless there are none or their hash is the given one.
-    async fn read_unless(&self, known: Option<u64>) -> Result<Option<Content>, AccessError> {
+    /// Returns the contents and their hash, unless there are none or it is the
+    /// given one.
+    async fn read_unless(&self, known: Option<u64>) -> Result<Option<(Content, u64)>, AccessError> {
         let mut cached = self.0.lock().await;
         match cached.cached_hash().await? {
             Some(hash) if hash.is_none() || hash == known => Ok(None),
-            _ => Ok(cached.read().await?.filter(|c| Some(hash(c)) != known)),
+            _ => Ok(cached
+                .read()
+                .await?
+                .filter(|(_, hash)| Some(*hash) != known)),
         }
     }
 
-    async fn write(&self, content: Content) -> Result<(), AccessError> {
+    /// returns the hash of the contents
+    async fn write(&self, content: Content) -> Result<u64, AccessError> {
+        let hash = hash(&content).await?;
         let mut cached = self.0.lock().await;
         // keeps e.g. the formatting, which is not sent
-        if matches!(cached.hash().await, Ok(Some(current)) if current == hash(&content)) {
-            return Ok(());
+        if !matches!(cached.hash().await, Ok(Some(current)) if current == hash) {
+            cached.write(content, hash).await?;
         }
-        cached.write(content).await
+        Ok(hash)
+    }
+
+    /// where to store files that are received
+    async fn files_dir(&self) -> Result<PathBuf, FilesError> {
+        match &self.0.lock().await.files_dir {
+            Some(dir) => Ok(dir.clone()),
+            None => files::default_dir(),
+        }
     }
 }
 
@@ -76,6 +106,8 @@ struct Cached {
     clipboard: Option<Clipboard>,
     /// [`Clipboard::change`] and the hash of the contents at that time
     last: Option<(u64, Option<u64>)>,
+    /// for tests, otherwise [`files::default_dir`]
+    files_dir: Option<PathBuf>,
     #[cfg(test)]
     reads: usize,
 }
@@ -98,11 +130,12 @@ impl Cached {
     async fn hash(&mut self) -> Result<Option<u64>, AccessError> {
         match self.cached_hash().await? {
             Some(hash) => Ok(hash),
-            None => Ok(self.read().await?.as_ref().map(hash)),
+            None => Ok(self.read().await?.map(|(_, hash)| hash)),
         }
     }
 
-    async fn read(&mut self) -> Result<Option<Content>, AccessError> {
+    /// returns the contents and their hash
+    async fn read(&mut self) -> Result<Option<(Content, u64)>, AccessError> {
         #[cfg(test)]
         {
             self.reads += 1;
@@ -119,13 +152,23 @@ impl Cached {
             }
             Err(e) => return Err(e.into()),
         };
-        self.last = change.map(|change| (change, content.as_ref().map(hash)));
+        let content = match content {
+            Some(content) => match hash(&content).await {
+                Ok(hash) => Some((content, hash)),
+                Err(AccessError::Files(e)) => {
+                    log::info!("the clipboard is not shared: {e}");
+                    None
+                }
+                Err(e) => return Err(e),
+            },
+            None => None,
+        };
+        self.last = change.map(|change| (change, content.as_ref().map(|(_, hash)| *hash)));
         Ok(content)
     }
 
-    async fn write(&mut self, content: Content) -> Result<(), AccessError> {
+    async fn write(&mut self, content: Content, hash: u64) -> Result<(), AccessError> {
         self.last = None;
-        let hash = hash(&content);
         let clipboard = self.open().await?;
         clipboard.write(content).await?;
         self.last = clipboard.change().map(|change| (change, Some(hash)));
@@ -199,13 +242,18 @@ enum Job {
     Remember,
     /// see [`ClipboardAction::Send`]
     Share,
-    Write(Content),
+    /// what was received
+    Write(ClipboardKind, Vec<u8>),
 }
 
 enum JobResult {
     /// these contents are on both devices, or don't have to be sent
     Known(Option<u64>),
-    Send(Content),
+    Send {
+        kind: ClipboardKind,
+        bytes: Vec<u8>,
+        hash: u64,
+    },
     Nothing,
 }
 
@@ -213,21 +261,49 @@ impl Job {
     async fn run(self, clipboard: SharedClipboard, known: Option<u64>) -> JobResult {
         let result = match self {
             Job::Remember => clipboard.hash().await.map(JobResult::Known),
-            Job::Share => clipboard
-                .read_unless(known)
+            Job::Share => share(clipboard, known).await,
+            Job::Write(kind, bytes) => receive(clipboard, kind, bytes)
                 .await
-                .map(|content| content.map_or(JobResult::Nothing, JobResult::Send)),
-            Job::Write(content) => {
-                let hash = hash(&content);
-                let result = clipboard.write(content).await;
-                result.map(|()| JobResult::Known(Some(hash)))
-            }
+                .map(|hash| JobResult::Known(Some(hash))),
         };
         result.unwrap_or_else(|e| {
             log::warn!("could not share the clipboard: {e}");
             JobResult::Nothing
         })
     }
+}
+
+async fn share(clipboard: SharedClipboard, known: Option<u64>) -> Result<JobResult, AccessError> {
+    let Some((content, hash)) = clipboard.read_unless(known).await? else {
+        return Ok(JobResult::Nothing);
+    };
+    let (kind, bytes) = match content {
+        Content::Text(text) => (ClipboardKind::Text, text.into_bytes()),
+        Content::Png(png) => (ClipboardKind::Png, png),
+        Content::Files(paths) => {
+            let bytes = spawn_blocking(move || files::pack(&paths)).await??;
+            (ClipboardKind::Files, bytes)
+        }
+    };
+    Ok(JobResult::Send { kind, bytes, hash })
+}
+
+/// returns the hash of what is in the clipboard afterwards
+async fn receive(
+    clipboard: SharedClipboard,
+    kind: ClipboardKind,
+    bytes: Vec<u8>,
+) -> Result<u64, AccessError> {
+    let content = match kind {
+        ClipboardKind::Text => Content::text(bytes),
+        ClipboardKind::Png => Content::png(bytes),
+        ClipboardKind::Files => {
+            let dir = clipboard.files_dir().await?;
+            let paths = spawn_blocking(move || files::unpack(&bytes, &dir)).await??;
+            Some(Content::Files(paths))
+        }
+    };
+    clipboard.write(content.ok_or(AccessError::Invalid)?).await
 }
 
 struct PeerTask {
@@ -318,18 +394,14 @@ impl PeerTask {
     }
 
     fn finish_job(&mut self, result: JobResult) {
-        let content = match result {
+        let (kind, bytes, hash) = match result {
             JobResult::Known(hash) => return self.known = hash,
             JobResult::Nothing => return,
-            JobResult::Send(content) => content,
+            JobResult::Send { kind, bytes, hash } => (kind, bytes, hash),
         };
-        log::debug!("sending {content:?} to {}", self.addr);
-        self.known = Some(hash(&content));
-        let kind = match content {
-            Content::Text(_) => ClipboardKind::Text,
-            Content::Png(_) => ClipboardKind::Png,
-        };
-        match self.sender.start(kind, content.into_bytes()) {
+        log::debug!("sending {kind:?} ({} bytes) to {}", bytes.len(), self.addr);
+        self.known = Some(hash);
+        match self.sender.start(kind, bytes) {
             Ok(messages) => self.send_parts(messages),
             Err(e) => log::warn!("the clipboard is not shared with {}: {e}", self.addr),
         }
@@ -340,19 +412,10 @@ impl PeerTask {
         if let Some(ack) = ack {
             self.send(ack);
         }
-        let Some((kind, bytes)) = contents else {
-            return;
-        };
-        let content = match kind {
-            ClipboardKind::Text => Content::text(bytes),
-            ClipboardKind::Png => Content::png(bytes),
-        };
-        match content {
-            Some(content) => {
-                log::debug!("received {content:?} from {}", self.addr);
-                self.jobs.push_back(Job::Write(content));
-            }
-            None => log::warn!("ignoring invalid clipboard of {} ({kind:?})", self.addr),
+        if let Some((kind, bytes)) = contents {
+            let size = bytes.len();
+            log::debug!("received {kind:?} ({size} bytes) from {}", self.addr);
+            self.jobs.push_back(Job::Write(kind, bytes));
         }
     }
 
@@ -411,11 +474,20 @@ impl PeerTask {
     }
 }
 
-/// to not keep the contents themselves
-fn hash(content: &Content) -> u64 {
+/// To not keep the contents themselves. Fails if they are files that can't be shared.
+async fn hash(content: &Content) -> Result<u64, AccessError> {
     let mut hasher = DefaultHasher::new();
-    content.hash(&mut hasher);
-    hasher.finish()
+    match content {
+        Content::Text(text) => text.hash(&mut hasher),
+        Content::Png(png) => png.hash(&mut hasher),
+        Content::Files(paths) => {
+            let paths = paths.clone();
+            let fingerprint = spawn_blocking(move || files::fingerprint(&paths));
+            let fingerprint = timeout(FILES_TIMEOUT, fingerprint).await;
+            return Ok(fingerprint.map_err(|_| AccessError::FilesTimeout)???);
+        }
+    }
+    Ok(hasher.finish())
 }
 
 #[cfg(test)]
@@ -427,7 +499,7 @@ mod tests {
     };
     use dimpl::certificate::generate_self_signed_certificate;
     use input_clipboard::BackendKind;
-    use std::{cell::Cell, future::Future, time::Duration};
+    use std::{cell::Cell, fs, future::Future};
 
     async fn clipboard(text: &str) -> SharedClipboard {
         let mut clipboard = Clipboard::new(Some(BackendKind::Dummy)).await.unwrap();
@@ -664,7 +736,7 @@ mod tests {
             s.peer.enter();
             settle_after(Duration::from_secs(2)).await;
             let received = s.remote.0.lock().await.read().await.unwrap();
-            assert!(received == Some(image));
+            assert!(received.map(|(content, _)| content) == Some(image));
         });
     }
 
@@ -691,6 +763,66 @@ mod tests {
             s.peer.leave();
             settle().await;
             assert_eq!(text(&s.local).await, "copied there");
+        });
+    }
+
+    #[test]
+    fn files_are_shared_in_both_directions() {
+        run(async {
+            let s = setup("local", "remote").await;
+            let dir = tempfile::tempdir().unwrap();
+            s.local.0.lock().await.files_dir = Some(dir.path().join("local"));
+            s.remote.0.lock().await.files_dir = Some(dir.path().join("remote"));
+            let paths = |clipboard: SharedClipboard| async move {
+                match clipboard.0.lock().await.read().await.unwrap() {
+                    Some((Content::Files(paths), _)) => paths,
+                    content => panic!("no files: {content:?}"),
+                }
+            };
+            let file = dir.path().join("a.jpg");
+            fs::write(&file, vec![1; 100_000]).unwrap();
+            s.local
+                .write(Content::Files(vec![file.clone()]))
+                .await
+                .unwrap();
+            s.peer.enter();
+            settle_after(Duration::from_secs(1)).await;
+            let received = paths(s.remote.clone()).await;
+            assert!(received[0].starts_with(dir.path().join("remote")));
+            assert_eq!(fs::read(&received[0]).unwrap(), vec![1; 100_000]);
+
+            // not sent back
+            s.peer.leave();
+            settle().await;
+            assert_eq!(paths(s.local.clone()).await, [file]);
+
+            let other = dir.path().join("b");
+            fs::write(&other, "b").unwrap();
+            s.remote.write(Content::Files(vec![other])).await.unwrap();
+            s.peer.leave();
+            settle().await;
+            let received = paths(s.local.clone()).await;
+            assert!(received[0].starts_with(dir.path().join("local")));
+            assert_eq!(fs::read(&received[0]).unwrap(), b"b");
+        });
+    }
+
+    #[test]
+    fn folders_are_ignored() {
+        run(async {
+            let s = setup("local", "remote").await;
+            {
+                let mut cached = s.local.0.lock().await;
+                let clipboard = cached.open().await.unwrap();
+                let folder = Content::Files(vec!["/".into()]);
+                clipboard.write(folder).await.unwrap();
+            }
+            for _ in 0..2 {
+                s.peer.enter();
+                settle().await;
+            }
+            assert_eq!(text(&s.remote).await, "remote");
+            assert_eq!(s.local.0.lock().await.reads, 1);
         });
     }
 }
