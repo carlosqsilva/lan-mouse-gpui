@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "input-capture",
+    "input-clipboard",
     "input-emulation",
     "input-event",
     "lan-mouse-ipc",

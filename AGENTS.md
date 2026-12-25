@@ -24,6 +24,7 @@ Lan Mouse is an open-source Software KVM sharing mouse/keyboard input across loc
 - **input-capture:** Reads OS events into a `Stream<CaptureEvent>`. Uses libei on Linux and an event tap on macOS. Tracks `pressed_keys` to avoid stuck modifiers. `position_map` queues events when multiple clients share a screen edge.
 - **input-emulation:** Replays events via the `Emulation` trait (`consume`, `create`, `destroy`, `terminate`). Maintains `pressed_keys` and releases them on disconnect.
 - **lan-mouse-ipc / lan-mouse-proto:** Protocol glue and serialization. Events are UDP; connection requests are TCP on the same port. Version bumps required when serialization changes.
+- **input-clipboard:** Reads and writes the text in the clipboard (data-control protocol on Wayland, `NSPasteboard` on macOS). Not used by the daemon yet. Never returns contents marked as secret by password managers; never log contents. `cargo test -p input-clipboard -- --ignored` tests the real clipboard and replaces its contents.
 - **input-event:** Shared scancode enums and abstract event types—extend here, don't duplicate translations.
 
 ## Feature & cfg discipline
