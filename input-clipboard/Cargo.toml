@@ -1,6 +1,6 @@
 [package]
 name = "input-clipboard"
-description = "cross-platform access to the text in the clipboard, used by lan-mouse"
+description = "cross-platform access to text and images in the clipboard, used by lan-mouse"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
@@ -19,11 +19,15 @@ wl-clipboard-rs = { version = "0.9.5", optional = true }
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
+    "NSBitmapImageRep",
+    "NSImageRep",
     "NSPasteboard",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSArray",
+    "NSData",
+    "NSDictionary",
     "NSString",
 ] }
 

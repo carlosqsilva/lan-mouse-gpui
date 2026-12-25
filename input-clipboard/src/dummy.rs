@@ -1,11 +1,11 @@
 use async_trait::async_trait;
 
-use crate::{Backend, error::ClipboardError};
+use crate::{Backend, Content, error::ClipboardError};
 
 /// Only remembers what was written to it.
 #[derive(Default)]
 pub(crate) struct DummyClipboard {
-    text: Option<String>,
+    content: Option<Content>,
     writes: u64,
 }
 
@@ -15,12 +15,12 @@ impl Backend for DummyClipboard {
         Some(self.writes)
     }
 
-    async fn read(&mut self) -> Result<Option<String>, ClipboardError> {
-        Ok(self.text.clone())
+    async fn read(&mut self) -> Result<Option<Content>, ClipboardError> {
+        Ok(self.content.clone())
     }
 
-    async fn write(&mut self, text: String) -> Result<(), ClipboardError> {
-        self.text = Some(text);
+    async fn write(&mut self, content: Content) -> Result<(), ClipboardError> {
+        self.content = Some(content);
         self.writes += 1;
         Ok(())
     }

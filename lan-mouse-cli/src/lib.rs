@@ -39,7 +39,7 @@ struct Client {
     enter_hook: Option<String>,
     #[arg(long)]
     leave_hook: Option<String>,
-    /// share the text in the clipboard
+    /// share copied text and images
     #[arg(long)]
     clipboard: bool,
 }
@@ -75,7 +75,7 @@ enum CliSubcommand {
     },
     /// set ips
     SetIps { id: ClientHandle, ips: Vec<IpAddr> },
-    /// Share the text in the clipboard when entering and leaving the client:
+    /// Share copied text and images when entering and leaving the client:
     /// `true` or `false`
     SetClipboard {
         id: ClientHandle,

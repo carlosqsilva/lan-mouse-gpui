@@ -15,7 +15,8 @@ use thiserror::Error;
 mod clipboard;
 mod layout;
 pub use clipboard::{
-    CLIPBOARD_RETRY_DELAY, ClipboardPart, ClipboardReceiver, ClipboardSender, MAX_CLIPBOARD_SIZE,
+    CLIPBOARD_RETRY_DELAY, ClipboardKind, ClipboardPart, ClipboardReceiver, ClipboardSender,
+    MAX_CLIPBOARD_SIZE,
 };
 pub use layout::{Layout, LayoutDevice, LayoutParts, LayoutPlace, MAX_LAYOUT_DEVICES};
 
@@ -68,11 +69,9 @@ pub enum ProtocolError {
     InvalidClipboardAction(#[from] TryFromPrimitiveError<ClipboardAction>),
     #[error("invalid part of the clipboard")]
     InvalidClipboardPart,
-    /// the text is empty or too large
+    /// it is empty or too large
     #[error("invalid size of the clipboard: {0} bytes")]
     InvalidClipboardSize(usize),
-    #[error("the text in the clipboard is not valid UTF-8")]
-    InvalidClipboardText,
 }
 
 /// Position of a client
@@ -101,9 +100,9 @@ pub enum PlacementResult {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, TryFromPrimitive, IntoPrimitive)]
 #[repr(u8)]
 pub enum ClipboardAction {
-    /// don't send the current text, unless it is copied again
+    /// don't send the current contents, unless it is copied again
     Remember,
-    /// send the text, if it changed
+    /// send the contents, if they changed
     Send,
 }
 
@@ -184,9 +183,15 @@ pub enum ProtoEvent {
     },
     /// Response to a [`Layout`] with the same time.
     LayoutAck { time: u64, result: PlacementResult },
-    /// Response to each [`ClipboardPart`]. Bit `i` of `received` is set if the
-    /// receiver has part `i` of the text with this id.
-    ClipboardAck { id: u32, received: u64 },
+    /// Response to the [`ClipboardPart`] with this id and index. The receiver
+    /// has all parts before `base`, and part `base + i` if bit `i` of
+    /// `received` is set.
+    ClipboardAck {
+        id: u32,
+        index: u32,
+        base: u32,
+        received: u64,
+    },
     /// Asks the controlled device to do something with its clipboard.
     /// Repeated with the same id until there is a response.
     ClipboardRequest { id: u32, action: ClipboardAction },
@@ -234,9 +239,12 @@ impl Display for ProtoEvent {
                 id, index, count, ..
             } => write!(f, "Layout({id}, {index}/{count})"),
             ProtoEvent::LayoutAck { time, result } => write!(f, "LayoutAck({time}, {result:?})"),
-            ProtoEvent::ClipboardAck { id, received } => {
-                write!(f, "ClipboardAck({id}, {received:#x})")
-            }
+            ProtoEvent::ClipboardAck {
+                id,
+                index,
+                base,
+                received,
+            } => write!(f, "ClipboardAck({id}, {index}, {base}, {received:#x})"),
             ProtoEvent::ClipboardRequest { id, action } => {
                 write!(f, "ClipboardRequest({id}, {action:?})")
             }
@@ -434,6 +442,8 @@ impl TryFrom<[u8; MAX_EVENT_SIZE]> for ProtoEvent {
             EventType::ClipboardPart => Err(ProtocolError::ClipboardPartIsNoEvent),
             EventType::ClipboardAck => Ok(Self::ClipboardAck {
                 id: decode_u32(&mut buf)?,
+                index: decode_u32(&mut buf)?,
+                base: decode_u32(&mut buf)?,
                 received: decode_u64(&mut buf)?,
             }),
             EventType::ClipboardRequest => Ok(Self::ClipboardRequest {
@@ -553,8 +563,15 @@ impl From<ProtoEvent> for ([u8; MAX_EVENT_SIZE], usize) {
                         encode_u8(buf, len, b);
                     }
                 }
-                ProtoEvent::ClipboardAck { id, received } => {
+                ProtoEvent::ClipboardAck {
+                    id,
+                    index,
+                    base,
+                    received,
+                } => {
                     encode_u32(buf, len, id);
+                    encode_u32(buf, len, index);
+                    encode_u32(buf, len, base);
                     encode_u64(buf, len, received);
                 }
                 ProtoEvent::ClipboardRequest { id, action } => {
@@ -801,7 +818,15 @@ mod tests {
                 },
                 18,
             ),
-            (ProtoEvent::ClipboardAck { id: 0, received: 0 }, 20),
+            (
+                ProtoEvent::ClipboardAck {
+                    id: 0,
+                    index: 0,
+                    base: 0,
+                    received: 0,
+                },
+                20,
+            ),
             (
                 ProtoEvent::ClipboardRequest {
                     id: 0,

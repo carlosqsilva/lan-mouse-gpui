@@ -154,29 +154,34 @@ the client. It applies to both directions, the controlled device only responds. 
 controlling device little it couldn't do before, as it can already type and paste there
 (`src/clipboard.rs`).
 
-| Message                                | Sent by            | When                                      |
-|----------------------------------------|--------------------|-------------------------------------------|
-| `ClipboardRequest(id, Remember)`       | controlling device | after entering a client                   |
-| `ClipboardRequest(id, Send)`           | controlling device | after leaving it                          |
-| `ClipboardRequestAck(id)`              | controlled device  | as response to a request                  |
-| `ClipboardPart(id, size, index, data)` | both               | if there is a new text                    |
-| `ClipboardAck(id, received)`           | both               | as response to each part                  |
+| Message                                      | Sent by            | When                      |
+|----------------------------------------------|--------------------|---------------------------|
+| `ClipboardRequest(id, Remember)`             | controlling device | after entering a client   |
+| `ClipboardRequest(id, Send)`                 | controlling device | after leaving it          |
+| `ClipboardRequestAck(id)`                    | controlled device  | as response to a request  |
+| `ClipboardPart(id, kind, size, index, data)` | both               | if there is something new |
+| `ClipboardAck(id, index, base, received)`    | both               | as response to each part  |
 
-- After entering a client, the text is sent if it changed since the last time.
+- After entering a client, the contents are sent if they changed since the last time.
 - After leaving it, only what was copied there in the meantime is sent back. For this, the client
-  remembers what it had when it was entered. Otherwise, its old text would replace e.g. an image
-  or a password on the controlling device, which are not sent.
+  remembers what it had when it was entered. Otherwise, its old contents would replace e.g. copied
+  files or a password on the controlling device, which are not sent.
 - The clipboard is not accessed on any device unless the setting is enabled.
 - The contents are only read again if something was copied since. macOS counts the changes, on
   Wayland they are watched in the background.
-- Only text of up to 64 KiB is sent. It is split into parts of 1 KiB, as larger packets could be
-  fragmented (`lan-mouse-proto/src/clipboard.rs`).
-- `received` has a bit for each part that arrived, so only lost ones are repeated.
-- The `id` is increased for each text and each request on a connection. Delayed parts of older
-  texts are ignored.
-- Messages are repeated every 250 ms, but at most five times without progress, as the other
-  device may run a version without them. They are only sent to clients that sent `Hello`, as
-  v0.11.0 disconnects on unknown messages.
+- Only text and images are sent, up to 16 MiB. Text is preferred if there is both. Images are sent
+  as PNG. macOS converts TIFF, which is the only format of some apps.
+- They are split into parts of 1 KiB, as larger packets could be fragmented
+  (`lan-mouse-proto/src/clipboard.rs`). At most 32 parts are sent without a response, so that
+  input events, which use the same connection, are not delayed.
+- `ClipboardAck` has the `index` of the part it responds to. All parts before `base` have arrived,
+  and `received` has a bit for each one from there on. A part is repeated if three that were sent
+  later have arrived.
+- The `id` is increased for each contents and each request on a connection. Delayed parts of older
+  contents are ignored.
+- Without any progress, messages are repeated every 250 ms. This is given up after a few times, as
+  the other device may run a version without them. They are only sent to clients that sent `Hello`,
+  as v0.11.0 disconnects on unknown messages.
 - Contents marked as secret by a password manager are not sent, and contents are never logged.
 
 ## Device State - Active and Inactive

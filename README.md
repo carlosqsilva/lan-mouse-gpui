@@ -218,7 +218,7 @@ hostname = "thorium"
 ips = ["192.168.178.189", "192.168.178.172"]
 # optional port
 port = 4242
-# optional: share the text in the clipboard with this client when the cursor
+# optional: share copied text and images with this client when the cursor
 # enters and leaves it (defaults to false)
 clipboard = true
 ```
@@ -238,13 +238,14 @@ to that fingerprint while it is not connected. Only a device with this fingerpri
 These are updated automatically. Without a `fingerprint`, the next device that answers is accepted.
 
 ### Clipboard
-Text that was copied can be shared with a client. This is off by default. Turn on `Clipboard` in the settings of the
-client in the window, use `lan-mouse cli set-clipboard <id> true`, or set `clipboard = true` in the config file.
+Text and images that were copied can be shared with a client. This is off by default. Turn on `Clipboard` in the
+settings of the client in the window, use `lan-mouse cli set-clipboard <id> true`, or set `clipboard = true` in the config file.
 It only has to be enabled on the device whose mouse and keyboard are used, and applies to both directions:
-- When the cursor enters the client, the text is copied there.
-- When it leaves, text that was copied there in the meantime is copied back.
+- When the cursor enters the client, what was copied before is sent there.
+- When it leaves, what was copied there in the meantime is sent back.
 
-Both devices need a version that supports this. Only text of up to 64 KiB is shared, but no images or files.
+Both devices need a version that supports this. Up to 16 MiB are shared, but no files. If an app
+offers both text and an image, only the text is shared.
 Passwords are not shared if the password manager marks them as such.
 See [Sharing the clipboard](DOC.md#sharing-the-clipboard) for the details.
 
@@ -260,4 +261,4 @@ See [Sharing the clipboard](DOC.md#sharing-the-clipboard) for the details.
 - [x] Encryption
 - [ ] Latency measurement and visualization
 - [ ] Bandwidth usage measurement and visualization
-- [x] Clipboard support (text)
+- [x] Clipboard support (text and images)
