@@ -1,0 +1,36 @@
+[package]
+name = "input-clipboard"
+description = "cross-platform access to the text in the clipboard, used by lan-mouse"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/feschber/lan-mouse"
+
+[dependencies]
+async-trait = "0.1.80"
+log = "0.4.22"
+thiserror = "2.0.0"
+tokio = { version = "1.32.0", features = ["io-util", "net", "rt", "time"] }
+
+[target.'cfg(all(unix, not(target_os="macos")))'.dependencies]
+wl-clipboard-rs = { version = "0.9.5", optional = true }
+
+[target.'cfg(target_os="macos")'.dependencies]
+objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSPasteboard",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSString",
+] }
+
+[dev-dependencies]
+env_logger = "0.11.3"
+tokio = { version = "1.32.0", features = ["macros", "rt"] }
+
+[features]
+default = ["wayland"]
+wayland = ["dep:wl-clipboard-rs"]
