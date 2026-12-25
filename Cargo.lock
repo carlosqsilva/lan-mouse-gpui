@@ -4496,6 +4496,7 @@ dependencies = [
  "env_logger",
  "futures",
  "input-capture",
+ "input-clipboard",
  "input-emulation",
  "input-event",
  "lan-mouse-cli",

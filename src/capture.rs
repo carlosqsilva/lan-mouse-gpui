@@ -424,6 +424,11 @@ impl CaptureTask {
                         // connection acknowlegded => set state to Sending
                         ProtoEvent::Ack(_) => {
                             log::info!("client {handle} acknowledged the connection!");
+                            if self.active_client == Some(handle)
+                                && self.state == State::WaitingForAck
+                            {
+                                self.conn.enter_clipboard(handle).await;
+                            }
                             self.state = State::Sending;
                         }
                         // the client was left at a known place. The `Leave`
@@ -646,6 +651,10 @@ impl CaptureTask {
             log::info!("sending Leave event to client {handle}");
             if let Err(e) = self.conn.send(ProtoEvent::Leave(0), handle).await {
                 log::warn!("failed to send Leave to client {handle}: {e}");
+            }
+            // otherwise it was not entered
+            if self.state == State::Sending {
+                self.conn.leave_clipboard(handle).await;
             }
         }
         capture.release(target).await

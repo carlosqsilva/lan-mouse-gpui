@@ -120,6 +120,14 @@ impl ClientManager {
     }
 
     /// see [`ClientConfig::clipboard`]
+    pub(crate) fn shares_clipboard(&self, handle: ClientHandle) -> bool {
+        self.clients
+            .borrow()
+            .get(handle as usize)
+            .is_some_and(|(c, _)| c.clipboard)
+    }
+
+    /// see [`ClientConfig::clipboard`]
     pub(crate) fn set_clipboard(&self, handle: ClientHandle, clipboard: bool) {
         if let Some((c, _)) = self.clients.borrow_mut().get_mut(handle as usize) {
             c.clipboard = clipboard;

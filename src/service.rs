@@ -1,6 +1,7 @@
 use crate::{
     capture::{Capture, CaptureType, ICaptureEvent},
     client::{Arrangement, ArrangementResult, ClientManager, Placement},
+    clipboard::SharedClipboard,
     config::{Config, ConfigClient},
     connect::LanMouseConnection,
     crypto,
@@ -136,9 +137,15 @@ impl Service {
 
         let authorized_keys = Arc::new(RwLock::new(config.authorized_fingerprints()));
         // listener + connection
-        let listener =
-            LanMouseListener::new(config.port(), cert.clone(), authorized_keys.clone()).await?;
-        let conn = LanMouseConnection::new(cert.clone(), client_manager.clone());
+        let clipboard = SharedClipboard::default();
+        let listener = LanMouseListener::new(
+            config.port(),
+            cert.clone(),
+            authorized_keys.clone(),
+            clipboard.clone(),
+        )
+        .await?;
+        let conn = LanMouseConnection::new(cert.clone(), client_manager.clone(), clipboard);
 
         // input capture + emulation
         let capture_backend = config.capture_backend().map(|b| b.into());
