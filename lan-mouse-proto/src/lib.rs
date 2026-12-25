@@ -12,7 +12,11 @@ use std::{
 };
 use thiserror::Error;
 
+mod clipboard;
 mod layout;
+pub use clipboard::{
+    CLIPBOARD_RETRY_DELAY, ClipboardPart, ClipboardReceiver, ClipboardSender, MAX_CLIPBOARD_SIZE,
+};
 pub use layout::{Layout, LayoutDevice, LayoutParts, LayoutPlace, MAX_LAYOUT_DEVICES};
 
 /// defines the maximum size an encoded event can take up
@@ -57,6 +61,16 @@ pub enum ProtocolError {
         count: u8,
         display: DisplayGeometry,
     },
+    /// too large to be an event, see [`ClipboardPart::decode`]
+    #[error("part of the clipboard is not an event")]
+    ClipboardPartIsNoEvent,
+    #[error("invalid part of the clipboard")]
+    InvalidClipboardPart,
+    /// the text is empty or too large
+    #[error("invalid size of the clipboard: {0} bytes")]
+    InvalidClipboardSize(usize),
+    #[error("the text in the clipboard is not valid UTF-8")]
+    InvalidClipboardText,
 }
 
 /// Position of a client
@@ -158,6 +172,9 @@ pub enum ProtoEvent {
     },
     /// Response to a [`Layout`] with the same time.
     LayoutAck { time: u64, result: PlacementResult },
+    /// Response to each [`ClipboardPart`]. Bit `i` of `received` is set if the
+    /// receiver has part `i` of the text with this id.
+    ClipboardAck { id: u32, received: u64 },
 }
 
 /// bytes of a layout that fit in one event
@@ -200,6 +217,9 @@ impl Display for ProtoEvent {
                 id, index, count, ..
             } => write!(f, "Layout({id}, {index}/{count})"),
             ProtoEvent::LayoutAck { time, result } => write!(f, "LayoutAck({time}, {result:?})"),
+            ProtoEvent::ClipboardAck { id, received } => {
+                write!(f, "ClipboardAck({id}, {received:#x})")
+            }
         }
     }
 }
@@ -226,6 +246,9 @@ pub enum EventType {
     PlacementAck,
     Layout,
     LayoutAck,
+    /// not a [`ProtoEvent`], see [`ClipboardPart`]
+    ClipboardPart,
+    ClipboardAck,
 }
 
 impl ProtoEvent {
@@ -256,6 +279,7 @@ impl ProtoEvent {
             ProtoEvent::PlacementAck { .. } => EventType::PlacementAck,
             ProtoEvent::Layout { .. } => EventType::Layout,
             ProtoEvent::LayoutAck { .. } => EventType::LayoutAck,
+            ProtoEvent::ClipboardAck { .. } => EventType::ClipboardAck,
         }
     }
 }
@@ -382,6 +406,11 @@ impl TryFrom<[u8; MAX_EVENT_SIZE]> for ProtoEvent {
                 time: decode_u64(&mut buf)?,
                 result: decode_u8(&mut buf)?.try_into()?,
             }),
+            EventType::ClipboardPart => Err(ProtocolError::ClipboardPartIsNoEvent),
+            EventType::ClipboardAck => Ok(Self::ClipboardAck {
+                id: decode_u32(&mut buf)?,
+                received: decode_u64(&mut buf)?,
+            }),
         }
     }
 }
@@ -491,6 +520,10 @@ impl From<ProtoEvent> for ([u8; MAX_EVENT_SIZE], usize) {
                     for b in data {
                         encode_u8(buf, len, b);
                     }
+                }
+                ProtoEvent::ClipboardAck { id, received } => {
+                    encode_u32(buf, len, id);
+                    encode_u64(buf, len, received);
                 }
             }
         }
@@ -731,8 +764,10 @@ mod tests {
                 },
                 18,
             ),
+            (ProtoEvent::ClipboardAck { id: 0, received: 0 }, 20),
         ] {
             assert_eq!(encode(event).0[0], id, "{event}");
         }
+        assert_eq!(EventType::ClipboardPart as u8, 19);
     }
 }
