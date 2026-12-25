@@ -104,6 +104,7 @@ impl ClientManager {
             bounds: config_client.bounds,
             cmd: config_client.enter_hook,
             leave_cmd: config_client.leave_hook,
+            clipboard: config_client.clipboard,
         };
         let state = ClientState {
             active: config_client.active,
@@ -116,6 +117,13 @@ impl ClientManager {
         self.set_config(handle, config);
         self.set_state(handle, state);
         handle
+    }
+
+    /// see [`ClientConfig::clipboard`]
+    pub(crate) fn set_clipboard(&self, handle: ClientHandle, clipboard: bool) {
+        if let Some((c, _)) = self.clients.borrow_mut().get_mut(handle as usize) {
+            c.clipboard = clipboard;
+        }
     }
 
     /// add a new client to this manager

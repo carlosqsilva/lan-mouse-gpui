@@ -218,6 +218,9 @@ hostname = "thorium"
 ips = ["192.168.178.189", "192.168.178.172"]
 # optional port
 port = 4242
+# optional: share the text in the clipboard with this client when the cursor
+# enters and leaves it (defaults to false)
+clipboard = true
 ```
 
 Where `left` can be either `left`, `right`, `top` or `bottom`.
