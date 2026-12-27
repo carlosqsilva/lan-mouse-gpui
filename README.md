@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/carlosqsilva/lan-mouse-gpui/main/in
 
 This installs the latest release for your system:
 - **Linux** (`amd64` and `arm64`): for your user in `~/.local`, with an entry in the application menu.
-- **MacOS** (Apple silicon): in `/Applications`. Grant the Accessibility permission when Lan Mouse asks for it.
+- **MacOS** (Apple silicon): in `/Applications`. Until you grant the Accessibility permission, the window only shows how to do that.
 
 Run the same command again to update or remove Lan Mouse. Your settings in `~/.config/lan-mouse` are kept.
 
@@ -104,8 +104,8 @@ of the device.
 
 Drag the device to where it is, next to the screens of your computer. Several devices can share a side. To place one
 along an entire side instead, choose its `Position` or click `Use whole side` in its settings. The size of a device is
-known once it was connected. The same goes for the name in
-parentheses, which is the one you gave the device when allowing it to control this computer.
+known once it was connected. The same goes for its name, shown next to the hostname in the list and in parentheses on
+the screen. It is the one you gave the device when allowing it to control this computer.
 
 Arranging them on one computer is enough: all others are updated to match, if they have each other in their lists and
 allow each other to connect. Computers that don't touch each other get the closest free place.
