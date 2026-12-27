@@ -304,8 +304,8 @@ const MACOS: Metrics = Metrics {
     radio: px(16.),
     tile_radius: px(4.),
     focus_ring: px(3.),
-    window: size(px(560.), px(680.)),
-    min_window: size(px(560.), px(560.)),
+    window: size(px(560.), px(520.)),
+    min_window: size(px(560.), px(520.)),
 };
 
 /// The title bar, about 30 px, is drawn by KWin and not part of the window.
@@ -333,8 +333,8 @@ const KDE: Metrics = Metrics {
     radio: px(20.),
     tile_radius: px(3.),
     focus_ring: px(2.),
-    window: size(px(560.), px(650.)),
-    min_window: size(px(560.), px(530.)),
+    window: size(px(560.), px(520.)),
+    min_window: size(px(560.), px(520.)),
 };
 
 /// What the system reports, `None` if unknown.

@@ -336,11 +336,17 @@ impl Render for MainView {
         let PlatformStyle {
             colors, metrics, ..
         } = style;
-        let connected = self.daemon.read(cx).is_connected();
-        let content = match (connected, self.page) {
-            (false, _) => vec![problems::not_connected(&self.daemon, cx)],
-            (true, Page::Devices) => self.render_devices(&style, cx),
-            (true, Page::ThisComputer) => {
+        let daemon = self.daemon.read(cx);
+        let allowed = daemon.accessibility;
+        let connected = allowed && daemon.is_connected();
+        // usually too short to tell, so only the tabs are shown until then
+        let starting = allowed && !connected && daemon.starting;
+        let content = match self.page {
+            _ if !allowed => vec![problems::permission(cx)],
+            _ if starting => Vec::new(),
+            _ if !connected => vec![problems::not_running(&self.daemon, cx)],
+            Page::Devices => self.render_devices(&style, cx),
+            Page::ThisComputer => {
                 let mut parts = vec![self.requests.clone().into_any_element()];
                 parts.extend(
                     self.allowed_devices
@@ -377,7 +383,7 @@ impl Render for MainView {
             .text_color(colors.text)
             .text_size(metrics.text)
             .line_height(metrics.line)
-            .child(self.render_title_area(connected, &style, cx))
+            .child(self.render_title_area(connected || starting, &style, cx))
             .child(
                 div()
                     .relative()
@@ -386,7 +392,7 @@ impl Render for MainView {
                     .child(page)
                     .vertical_scrollbar(&self.page_scroll),
             )
-            .child(
+            .children(allowed.then(|| {
                 div()
                     .flex()
                     .flex_none()
@@ -394,7 +400,7 @@ impl Render for MainView {
                     // aligns the text, not the padding of the button
                     .px(metrics.content_padding - px(4.))
                     .pb(px(4.))
-                    .child(self.render_commit(&style, cx)),
-            )
+                    .child(self.render_commit(&style, cx))
+            }))
     }
 }

@@ -340,9 +340,14 @@ impl ClientRow {
 impl Render for ClientRow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let handle = self.handle;
-        let Some((config, state)) = self.daemon.read(cx).clients.get(&handle).cloned() else {
+        let daemon = self.daemon.read(cx);
+        let Some((config, state)) = daemon.clients.get(&handle).cloned() else {
             return div();
         };
+        let given_name = daemon
+            .given_name(&state)
+            .filter(|name| Some(*name) != config.hostname.as_deref())
+            .map(|name| SharedString::from(name.to_owned()));
         let style = style(cx);
         let PlatformStyle {
             colors, metrics, ..
@@ -356,7 +361,10 @@ impl Render for ClientRow {
         };
 
         let header = base::Button::new(("expand", handle))
-            .accessibility_label(format!("Settings of {name}, {status_text}"))
+            .accessibility_label(match &given_name {
+                Some(given_name) => format!("Settings of {name}, {given_name}, {status_text}"),
+                None => format!("Settings of {name}, {status_text}"),
+            })
             .aria_expanded(self.expanded)
             .flex_1()
             .min_w_0()
@@ -379,7 +387,19 @@ impl Render for ClientRow {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().child(name.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(div().min_w_0().truncate().child(name.clone()))
+                            .children(given_name.map(|given_name| {
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(colors.text_secondary)
+                                    .child(given_name)
+                            })),
+                    )
                     .child(status_line(
                         ("status", handle),
                         status.marker(),

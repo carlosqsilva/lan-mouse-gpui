@@ -4,7 +4,7 @@ use gpui_kit::*;
 use lan_mouse_ipc::{FrontendRequest, Status};
 
 use crate::{
-    controls::{Button, Icon, IconButton, Message, Severity, card, divider, small_text},
+    controls::{Button, Icon, IconButton, Message, Severity, small_text},
     daemon::Daemon,
     main_view::MainView,
     style::{PlatformStyle, style},
@@ -17,7 +17,6 @@ pub fn messages(
     cx: &mut Context<MainView>,
 ) -> Vec<Message> {
     let Daemon {
-        accessibility,
         capture,
         emulation,
         error,
@@ -26,42 +25,18 @@ pub fn messages(
     let capture_off = *capture == Some(Status::Disabled);
     let emulation_off = *emulation == Some(Status::Disabled);
     let error = error.clone();
-    // without the permission, the other two can't work either
-    let sharing = match *accessibility {
-        false => Some(permission()),
-        true => sharing_off(capture_off, emulation_off).map(|(title, text)| {
-            let daemon = daemon.downgrade();
-            Message::new(Severity::Warning, title, text).button(
-                Button::new("retry", "Try Again")
-                    .primary()
-                    .on_click(move |_, _, cx| {
-                        let _ = daemon.update(cx, |daemon, cx| daemon.retry_input(cx));
-                    }),
-            )
-        }),
-    };
+    let sharing = sharing_off(capture_off, emulation_off).map(|(title, text)| {
+        let daemon = daemon.downgrade();
+        Message::new(Severity::Warning, title, text).button(
+            Button::new("retry", "Try Again")
+                .primary()
+                .on_click(move |_, _, cx| {
+                    let _ = daemon.update(cx, |daemon, cx| daemon.retry_input(cx));
+                }),
+        )
+    });
     let not_saved = error.map(|error| not_saved(error, details, daemon.downgrade(), cx));
     sharing.into_iter().chain(not_saved).collect()
-}
-
-fn permission() -> Message {
-    Message::new(
-        Severity::Warning,
-        "Allow Lan Mouse to control this Mac",
-        "Turn on Lan Mouse in System Settings > Privacy & Security > Accessibility. \
-         If you started it from a terminal, turn on the terminal instead. \
-         Lan Mouse continues by itself.",
-    )
-    .button(open_settings_button())
-}
-
-fn open_settings_button() -> Button {
-    Button::new("open-settings", "Open System Settings")
-        .primary()
-        .on_click(|_, _, _| {
-            #[cfg(target_os = "macos")]
-            crate::macos_accessibility::open_settings()
-        })
 }
 
 /// Title and text if at least one of them is off.
@@ -141,74 +116,38 @@ fn save_error_cause(error: &str) -> Option<&'static str> {
     }
 }
 
+/// The only content of the window while the macOS permission is missing: nothing
+/// else works without it. The daemon is started once it is granted.
+pub fn permission(cx: &App) -> AnyElement {
+    full_window(
+        Icon::Lock,
+        "Allow Lan Mouse to control this Mac",
+        "Turn on Lan Mouse in Privacy & Security > Accessibility. It starts by itself after that.",
+        Button::new("open-settings", "Open System Settings")
+            .primary()
+            .on_click(|_, _, _| {
+                #[cfg(target_os = "macos")]
+                crate::macos_accessibility::open_settings()
+            }),
+        None,
+        &style(cx),
+    )
+}
+
 /// Takes the place of the tabs while the daemon does not run.
-pub fn not_connected(daemon: &Entity<Daemon>, cx: &App) -> AnyElement {
+pub fn not_running(daemon: &Entity<Daemon>, cx: &App) -> AnyElement {
     let style = style(cx);
-    let Daemon {
-        accessibility,
-        starting,
-        ..
-    } = daemon.read(cx);
-    if !accessibility {
-        // the daemon is started once it is granted
-        let step = |number: &'static str, text: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .h(px(40.))
-                .px(px(12.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(20.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(style.colors.text_secondary)
-                        .text_size(px(11.))
-                        .child(number),
-                )
-                .child(text)
-        };
-        let steps = card(&style)
-            .w_full()
-            .mt(px(18.))
-            .child(step("1", "Open Privacy & Security > Accessibility."))
-            .child(divider(&style))
-            .child(step("2", "Turn on Lan Mouse."));
-        return full_window(
-            Icon::Lock,
-            "Allow Lan Mouse to control this Mac",
-            "macOS asks for this before an app can use your mouse and keyboard.",
-            Some(steps),
-            open_settings_button(),
-            "Lan Mouse starts by itself once it’s allowed. \
-             If you started it from a terminal, turn on the terminal instead.",
-            &style,
-        );
-    }
-    if *starting {
-        return div()
-            .m_auto()
-            .text_color(style.colors.text_secondary)
-            .child("Starting…")
-            .into_any_element();
-    }
     let daemon = daemon.downgrade();
     full_window(
         Icon::Mouse,
         "Lan Mouse isn’t running",
         "Your mouse and keyboard only work on this computer until you start it.",
-        None,
         Button::new("start", "Start Lan Mouse")
             .primary()
             .on_click(move |_, _, cx| {
                 let _ = daemon.update(cx, |daemon, cx| daemon.start_service(cx));
             }),
-        "Your devices and settings are saved.",
+        Some("Your devices and settings are saved."),
         &style,
     )
 }
@@ -217,9 +156,8 @@ fn full_window(
     icon: Icon,
     title: &'static str,
     text: &'static str,
-    steps: Option<Div>,
     button: Button,
-    note: &'static str,
+    note: Option<&'static str>,
     style: &PlatformStyle,
 ) -> AnyElement {
     div()
@@ -240,14 +178,13 @@ fn full_window(
                 .child(title),
         )
         .child(div().mt(px(8.)).line_height(px(20.)).child(text))
-        .children(steps)
         .child(div().mt(px(18.)).child(button))
-        .child(
+        .children(note.map(|note| {
             small_text(style)
                 .mt(px(16.))
                 .line_height(px(18.))
-                .child(note),
-        )
+                .child(note)
+        }))
         // centered in the window, not only below the title area
         .pb(style.metrics.title_area_height)
         .into_any_element()
