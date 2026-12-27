@@ -1,7 +1,7 @@
 //! Problems that affect the whole app, and what to do about them.
 
 use gpui_kit::*;
-use lan_mouse_ipc::{FrontendRequest, Status};
+use lan_mouse_ipc::FrontendRequest;
 
 use crate::{
     controls::{Button, Icon, IconButton, Message, Severity, small_text},
@@ -16,15 +16,9 @@ pub fn messages(
     daemon: &Entity<Daemon>,
     cx: &mut Context<MainView>,
 ) -> Vec<Message> {
-    let Daemon {
-        capture,
-        emulation,
-        error,
-        ..
-    } = daemon.read(cx);
-    let capture_off = *capture == Some(Status::Disabled);
-    let emulation_off = *emulation == Some(Status::Disabled);
-    let error = error.clone();
+    let state = daemon.read(cx);
+    let (capture_off, emulation_off) = state.sharing_off();
+    let error = state.error.clone();
     let sharing = sharing_off(capture_off, emulation_off).map(|(title, text)| {
         let daemon = daemon.downgrade();
         Message::new(Severity::Warning, title, text).button(

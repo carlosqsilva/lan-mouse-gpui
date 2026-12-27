@@ -22,6 +22,10 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// how long a daemon that was just spawned may take until it is reported as not running
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a daemon may take until capture and emulation are on. It reports
+/// them as off until then, which is not worth a warning.
+const SETTLE_TIME: Duration = Duration::from_secs(2);
+
 /// Any device in the network can ask, so limit how much it can fill the window.
 const MAX_REQUESTS: usize = 5;
 
@@ -54,6 +58,8 @@ pub struct Daemon {
     /// what the daemon can attach permission prompts to, `None` until known
     window_id: Option<Option<WindowIdentifier>>,
     start_timeout: Option<Task<()>>,
+    /// set while capture and emulation may only be off because of the start
+    settling: Option<Task<()>>,
     /// the macOS permission to capture and emulate input
     pub accessibility: bool,
     pub clients: BTreeMap<ClientHandle, (ClientConfig, ClientState)>,
@@ -128,8 +134,28 @@ impl Daemon {
         self.writer.is_some()
     }
 
+    /// Whether capture and emulation are off, and not only until the daemon has
+    /// started them.
+    pub fn sharing_off(&self) -> (bool, bool) {
+        let off = |status| self.settling.is_none() && status == Some(Status::Disabled);
+        (off(self.capture), off(self.emulation))
+    }
+
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        // replaces, and thereby cancels, the previous one
+        self.settling = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE_TIME).await;
+            let _ = this.update(cx, |this, cx| {
+                this.settling = None;
+                cx.notify();
+            });
+        }));
+    }
+
     fn set_starting(&mut self, cx: &mut Context<Self>) {
         self.starting = true;
+        // the old daemon may have reported them as off
+        self.settle(cx);
         self.start_timeout = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(START_TIMEOUT).await;
             let _ = this.update(cx, |this, cx| {
@@ -258,6 +284,7 @@ impl Daemon {
                 log::info!("connected to the daemon");
                 self.writer = Some(writer);
                 self.starting = false;
+                self.settle(cx);
                 self.send_window_id();
                 self.request(FrontendRequest::Sync);
             }
@@ -268,6 +295,7 @@ impl Daemon {
                     starting: self.starting,
                     window_id: self.window_id.take(),
                     start_timeout: self.start_timeout.take(),
+                    settling: self.settling.take(),
                     accessibility: self.accessibility,
                     ignored: std::mem::take(&mut self.ignored),
                     ..Self::default()
@@ -378,7 +406,7 @@ fn run_connection(tx: mpsc::UnboundedSender<Message>) {
 #[cfg(test)]
 mod tests {
     // not a glob: `gpui_kit::test` would replace the standard `#[test]`
-    use super::{ClientHandle, Daemon, FrontendEvent, MAX_REQUESTS, PortError};
+    use super::{ClientHandle, Daemon, FrontendEvent, MAX_REQUESTS, PortError, Status, Task};
 
     fn created(handle: ClientHandle) -> FrontendEvent {
         FrontendEvent::Created(handle, Default::default(), Default::default())
@@ -396,6 +424,19 @@ mod tests {
         assert_eq!(daemon.take_created(), Some(1));
         assert_eq!(daemon.take_created(), None);
         assert_eq!(daemon.clients.len(), 2);
+    }
+
+    #[test]
+    fn sharing_is_not_off_while_the_daemon_starts() {
+        let mut daemon = Daemon::default();
+        assert_eq!(daemon.sharing_off(), (false, false));
+        daemon.settling = Some(Task::ready(()));
+        daemon.handle_event(FrontendEvent::CaptureStatus(Status::Disabled));
+        assert_eq!(daemon.sharing_off(), (false, false));
+        daemon.settling = None;
+        assert_eq!(daemon.sharing_off(), (true, false));
+        daemon.handle_event(FrontendEvent::CaptureStatus(Status::Enabled));
+        assert_eq!(daemon.sharing_off(), (false, false));
     }
 
     #[test]
