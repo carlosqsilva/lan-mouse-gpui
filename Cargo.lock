@@ -4481,7 +4481,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "shadow-rs",
- "slab",
  "thiserror 2.0.24",
  "tokio",
  "tokio-util",

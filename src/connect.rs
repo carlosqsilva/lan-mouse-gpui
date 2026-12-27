@@ -413,6 +413,11 @@ async fn ping_pong(
 
         // send 4 pings, at least one must be answered
         for _ in 0..4 {
+            if !client_manager.contains(handle) {
+                log::info!("client {handle} was removed, closing connection to {addr}");
+                conn.close().await;
+                return;
+            }
             if let Err(e) = conn.send(&buf[..len]) {
                 log::warn!("{addr}: send error `{e}`, closing connection");
                 conn.close().await;
@@ -790,6 +795,32 @@ mod tests {
                 enter(&connection, handle).await;
                 assert_eq!(acknowledged_client(&mut connection).await, handle);
             }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn new_client_does_not_use_the_connection_of_a_removed_one() {
+        run(async {
+            let cert = generate_self_signed_certificate().unwrap();
+            let old_port = start_device(&cert).await;
+            let new_port = start_device(&cert).await;
+            let clients = ClientManager::default();
+            let removed = add_client(&clients, old_port);
+            let connection = LanMouseConnection::new(cert, clients.clone());
+            enter(&connection, removed).await;
+
+            clients.remove_client(removed);
+            let new = add_client(&clients, new_port);
+            // the removed client's connection is still being pinged
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            enter(&connection, new).await;
+
+            let addr = clients.active_addr(new).unwrap();
+            assert_eq!(addr.port(), new_port);
+            // the connection of the removed client is closed
+            let conns = connection.conns.lock().await;
+            assert_eq!(conns.keys().collect::<Vec<_>>(), [&(new, addr)]);
         })
         .await;
     }
