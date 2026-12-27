@@ -401,7 +401,11 @@ impl Render for Arrangement {
                 let _ = this.update(cx, |this, cx| {
                     if this.size != bounds.size {
                         this.size = bounds.size;
-                        cx.notify();
+                        // a notification while drawing doesn't lead to another frame
+                        let this = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        });
                     }
                 });
             },
