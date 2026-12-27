@@ -446,7 +446,12 @@ impl Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::listen::decode_event;
     use dimpl::certificate::generate_self_signed_certificate;
+    use lan_mouse_proto::{
+        CLIPBOARD_RETRY_DELAY, ClipboardKind, ClipboardPart, ClipboardReceiver, ClipboardSender,
+        MAX_EVENT_SIZE,
+    };
     use std::future::Future;
     use tokio::time::timeout;
 
@@ -544,6 +549,78 @@ mod tests {
             ));
             // the listener continues to work
             connected(&mut listener, addr, allowed).await;
+        });
+    }
+
+    /// Sends contents and other messages at the same time. Returns how long the
+    /// slowest of those took to arrive.
+    async fn send_clipboard(
+        from: &mut (DtlsConn, DtlsReceiver),
+        to: &mut (DtlsConn, DtlsReceiver),
+        size: usize,
+    ) -> Duration {
+        let (mut sender, mut receiver) = (ClipboardSender::default(), ClipboardReceiver::default());
+        let data = vec![1; size];
+        let mut received = None;
+        let mut slowest = Duration::ZERO;
+        let start = Instant::now();
+        let mut messages = sender.start(ClipboardKind::Png, data.clone()).unwrap();
+        let mut timeouts = tokio::time::interval(CLIPBOARD_RETRY_DELAY);
+        let mut others = tokio::time::interval(Duration::from_millis(5));
+        while sender.is_sending() {
+            for message in messages.drain(..) {
+                from.0.send(&message).unwrap();
+            }
+            tokio::select! {
+                message = to.1.recv() => {
+                    let message = message.unwrap();
+                    match ClipboardPart::decode(&message) {
+                        Some(part) => {
+                            let (ack, contents) = receiver.insert(part.unwrap());
+                            received = received.or(contents);
+                            let (buf, len): ([u8; MAX_EVENT_SIZE], usize) = ack.unwrap().into();
+                            to.0.send(&buf[..len]).unwrap();
+                        }
+                        None => {
+                            let sent = u64::from_be_bytes(message[1..].try_into().unwrap());
+                            let sent = Duration::from_micros(sent);
+                            slowest = slowest.max(start.elapsed().saturating_sub(sent));
+                        }
+                    }
+                }
+                message = from.1.recv() => {
+                    messages = sender.handle_ack(decode_event(&message.unwrap()).unwrap());
+                }
+                _ = timeouts.tick() => messages = sender.handle_timeout(),
+                _ = others.tick() => {
+                    let sent = (start.elapsed().as_micros() as u64).to_be_bytes();
+                    from.0.send(&[&[u8::MAX][..], &sent].concat()).unwrap();
+                }
+            }
+        }
+        assert!(received == Some((ClipboardKind::Png, data)));
+        println!(
+            "{size} bytes in {:?}, others at most {slowest:?}",
+            start.elapsed()
+        );
+        slowest
+    }
+
+    #[test]
+    fn clipboards_do_not_delay_other_messages() {
+        run(async {
+            let (mut listener, addr, _) = listener(Rc::new(|_| true)).await;
+            for client_sends in [true, false] {
+                // not reused, as it may still contain messages
+                let [mut from, mut to] = connected(&mut listener, addr, certificate()).await;
+                if !client_sends {
+                    std::mem::swap(&mut from, &mut to);
+                }
+                let transfer = send_clipboard(&mut from, &mut to, 1024 * 1024);
+                let slowest = timeout(TIMEOUT, transfer).await.unwrap();
+                // much less than the entire transfer, but computers that run tests can be slow
+                assert!(slowest < Duration::from_millis(200), "{slowest:?}");
+            }
         });
     }
 

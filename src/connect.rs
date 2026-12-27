@@ -1,4 +1,5 @@
 use crate::client::{Arrangement, ClientManager, Placement};
+use crate::clipboard::{ClipboardPeer, SharedClipboard};
 use crate::config::local_commit;
 use crate::crypto::generate_fingerprint;
 use crate::dtls::{self, DtlsConn, DtlsError, DtlsReceiver};
@@ -7,7 +8,7 @@ use crate::listen::decode_event;
 use dimpl::DtlsCertificate;
 use lan_mouse_ipc::{ClientHandle, DEFAULT_PORT, DisplayGeometry, PlacementReply, Position};
 use lan_mouse_proto::{
-    Layout, LayoutDevice, LayoutPlace, MAX_EVENT_SIZE, PlacementResult, ProtoEvent,
+    ClipboardPart, Layout, LayoutDevice, LayoutPlace, MAX_EVENT_SIZE, PlacementResult, ProtoEvent,
 };
 use local_channel::mpsc::{Receiver, Sender, channel};
 use std::{
@@ -128,11 +129,12 @@ async fn connect_any(
 /// sides. Each has its own connection, as replies are attributed to the client
 /// that owns the connection they arrive on.
 type ConnectionKey = (ClientHandle, SocketAddr);
-type Connections = HashMap<ConnectionKey, DtlsConn>;
+type Connections = HashMap<ConnectionKey, (DtlsConn, ClipboardPeer)>;
 
 pub(crate) struct LanMouseConnection {
     cert: DtlsCertificate,
     client_manager: ClientManager,
+    clipboard: SharedClipboard,
     conns: Rc<Mutex<Connections>>,
     connecting: Rc<Mutex<HashSet<ClientHandle>>>,
     retries: Retries,
@@ -142,11 +144,16 @@ pub(crate) struct LanMouseConnection {
 }
 
 impl LanMouseConnection {
-    pub(crate) fn new(cert: DtlsCertificate, client_manager: ClientManager) -> Self {
+    pub(crate) fn new(
+        cert: DtlsCertificate,
+        client_manager: ClientManager,
+        clipboard: SharedClipboard,
+    ) -> Self {
         let (recv_tx, recv_rx) = channel();
         Self {
             cert,
             client_manager,
+            clipboard,
             conns: Default::default(),
             connecting: Default::default(),
             retries: Default::default(),
@@ -172,7 +179,7 @@ impl LanMouseConnection {
                 let conns = self.conns.lock().await;
                 conns.get(&(handle, addr)).cloned()
             };
-            if let Some(conn) = conn {
+            if let Some((conn, _)) = conn {
                 if !self.client_manager.alive(handle) {
                     return Err(LanMouseConnectionError::TargetEmulationDisabled);
                 }
@@ -209,6 +216,34 @@ impl LanMouseConnection {
         self.start_connecting(handle).await;
     }
 
+    /// The client was entered. Sends the clipboard, if it is shared.
+    pub(crate) async fn enter_clipboard(&self, handle: ClientHandle) {
+        if let Some(clipboard) = self.clipboard_peer(handle).await {
+            clipboard.enter();
+        }
+    }
+
+    /// The client was left. Asks for its clipboard, if it is shared.
+    pub(crate) async fn leave_clipboard(&self, handle: ClientHandle) {
+        if let Some(clipboard) = self.clipboard_peer(handle).await {
+            clipboard.leave();
+        }
+    }
+
+    async fn clipboard_peer(&self, handle: ClientHandle) -> Option<ClipboardPeer> {
+        // v0.11.0 disconnects when it receives unknown messages
+        if !self.client_manager.shares_clipboard(handle)
+            || !self.client_manager.has_peer_commit(handle)
+        {
+            return None;
+        }
+        let addr = self.client_manager.active_addr(handle)?;
+        let conns = self.conns.lock().await;
+        conns
+            .get(&(handle, addr))
+            .map(|(_, clipboard)| clipboard.clone())
+    }
+
     async fn start_connecting(&self, handle: ClientHandle) {
         // check if we are already trying to connect
         let mut connecting = self.connecting.lock().await;
@@ -218,6 +253,7 @@ impl LanMouseConnection {
             spawn_local(connect_to_handle(
                 self.client_manager.clone(),
                 self.cert.clone(),
+                self.clipboard.clone(),
                 handle,
                 self.conns.clone(),
                 self.connecting.clone(),
@@ -233,6 +269,7 @@ impl LanMouseConnection {
 async fn connect_to_handle(
     client_manager: ClientManager,
     cert: DtlsCertificate,
+    clipboard: SharedClipboard,
     handle: ClientHandle,
     conns: Rc<Mutex<Connections>>,
     connecting: Rc<Mutex<HashSet<ClientHandle>>>,
@@ -272,7 +309,9 @@ async fn connect_to_handle(
         client_manager.set_active_addr(handle, Some(addr));
         let fingerprint = generate_fingerprint(conn.peer_certificate());
         client_manager.set_fingerprint(handle, fingerprint);
-        conns.lock().await.insert((handle, addr), conn.clone());
+        let clipboard = ClipboardPeer::new(conn.clone(), addr, clipboard);
+        let connection = (conn.clone(), clipboard.clone());
+        conns.lock().await.insert((handle, addr), connection);
         connecting.lock().await.remove(&handle);
 
         // Do not initiate Hello from the connect side: v0.11.0 listeners break
@@ -295,6 +334,7 @@ async fn connect_to_handle(
             addr,
             conn,
             receiver,
+            clipboard,
             conns,
             tx,
             ping_response.clone(),
@@ -470,6 +510,7 @@ async fn receive_loop(
     addr: SocketAddr,
     conn: DtlsConn,
     mut receiver: DtlsReceiver,
+    clipboard: ClipboardPeer,
     conns: Rc<Mutex<Connections>>,
     tx: Sender<(ClientHandle, ProtoEvent)>,
     ping_response: Rc<RefCell<HashSet<ConnectionKey>>>,
@@ -477,6 +518,14 @@ async fn receive_loop(
     let mut sent_hello = false;
     let mut displays = PeerDisplays::default();
     while let Some(message) = receiver.recv().await {
+        if let Some(part) = ClipboardPart::decode(&message) {
+            match part {
+                Ok(part) if client_manager.shares_clipboard(handle) => clipboard.handle_part(part),
+                Ok(_) => log::debug!("ignoring clipboard of {addr}: it is not shared"),
+                Err(e) => log::debug!("ignoring clipboard of {addr}: {e}"),
+            }
+            continue;
+        }
         match decode_event(&message) {
             Ok(event) => {
                 log::trace!("{addr} <==<==<== {event}");
@@ -519,6 +568,13 @@ async fn receive_loop(
                             "client {handle} was told how the devices are arranged: {reply:?}"
                         );
                         client_manager.set_arrangement_reply(handle, time, reply);
+                    }
+                    ProtoEvent::ClipboardAck { .. } | ProtoEvent::ClipboardRequestAck { .. } => {
+                        clipboard.handle_event(event)
+                    }
+                    // only the controlling device decides about the clipboard
+                    ProtoEvent::ClipboardRequest { .. } => {
+                        log::debug!("ignoring clipboard request of {addr}")
                     }
                     event => tx.send((handle, event)).expect("channel closed"),
                 }
@@ -744,9 +800,14 @@ mod tests {
             .unwrap()
             .port();
         let own_cert = generate_self_signed_certificate().unwrap();
-        let listener = LanMouseListener::new(port, own_cert, Arc::new(RwLock::new(authorized)))
-            .await
-            .unwrap();
+        let listener = LanMouseListener::new(
+            port,
+            own_cert,
+            Arc::new(RwLock::new(authorized)),
+            SharedClipboard::default(),
+        )
+        .await
+        .unwrap();
         spawn_local(run_device(listener));
         port
     }
@@ -788,7 +849,7 @@ mod tests {
             let clients = ClientManager::default();
             let left = add_client(&clients, port);
             let right = add_client(&clients, port);
-            let mut connection = LanMouseConnection::new(cert, clients);
+            let mut connection = LanMouseConnection::new(cert, clients, SharedClipboard::default());
 
             // `left` again once `right` is connected as well
             for handle in [left, right, left] {
@@ -807,7 +868,8 @@ mod tests {
             let new_port = start_device(&cert).await;
             let clients = ClientManager::default();
             let removed = add_client(&clients, old_port);
-            let connection = LanMouseConnection::new(cert, clients.clone());
+            let connection =
+                LanMouseConnection::new(cert, clients.clone(), SharedClipboard::default());
             enter(&connection, removed).await;
 
             clients.remove_client(removed);

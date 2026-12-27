@@ -218,6 +218,9 @@ hostname = "thorium"
 ips = ["192.168.178.189", "192.168.178.172"]
 # optional port
 port = 4242
+# optional: share copied text, images and files with this client when the cursor
+# enters and leaves it (defaults to false)
+clipboard = true
 ```
 
 Where `left` can be either `left`, `right`, `top` or `bottom`.
@@ -234,6 +237,24 @@ Lan Mouse also saves the screen sizes of each client as `displays` and its `fing
 to that fingerprint while it is not connected. Only a device with this fingerprint is connected to.
 These are updated automatically. Without a `fingerprint`, the next device that answers is accepted.
 
+### Clipboard
+Text, images and files that were copied can be shared with a client. This is off by default. Turn on `Clipboard` in the
+settings of the client in the window, use `lan-mouse cli set-clipboard <id> true`, or set `clipboard = true` in the config file.
+It only has to be enabled on the device whose mouse and keyboard are used, and applies to both directions:
+- When the cursor enters the client, what was copied before is sent there.
+- When it leaves, what was copied there in the meantime is sent back.
+
+Both devices need a version that supports this. Text and images of up to 16 MiB are shared.
+If an app offers both, only the text is shared.
+
+Files are shared if they have at most 100 MiB in total, but no folders. They are sent when the cursor enters the client,
+not when pasting them, so large ones take a moment until they can be pasted. The last ones that were received are kept in
+`~/.cache/lan-mouse/clipboard` (macOS: `~/Library/Caches/lan-mouse/clipboard`). Cut files are copied.
+
+macOS may ask for permission to access copied files, e.g. on the desktop.
+Passwords are not shared if the password manager marks them as such.
+See [Sharing the clipboard](DOC.md#sharing-the-clipboard) for the details.
+
 ## Roadmap
 - [x] Graphical frontend (GPUI)
 - [x] respect xdg-config-home for config file location.
@@ -246,4 +267,4 @@ These are updated automatically. Without a `fingerprint`, the next device that a
 - [x] Encryption
 - [ ] Latency measurement and visualization
 - [ ] Bandwidth usage measurement and visualization
-- [ ] Clipboard support
+- [x] Clipboard support (text, images and files)
